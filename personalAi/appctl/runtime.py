@@ -424,14 +424,18 @@ class AppControlHub:
 
         info = backend.describe(win, with_exe=True)
         exe = info.get("exe") or os.path.basename(exe_path) or ""
-        inferred_id = app_id or slug(os.path.splitext(exe)[0] or info["name"], "app")
+        stem = os.path.splitext(exe)[0] or info["name"]
+        inferred_id = app_id or slug(stem, "app").lower()
+        # 窗口标题常是「文档1 - Word」这种格式，取最后一段当应用名更可读
+        title = (info.get("name") or "").strip()
+        display_name = title.split(" - ")[-1] if " - " in title else (title or stem)
         window_rule = {"exe": exe} if exe else {}
         if info.get("class_name"):
             window_rule["class_name"] = info["class_name"]
 
         plugin = self.registry.create(
             inferred_id,
-            name=os.path.splitext(exe)[0] or info["name"],
+            name=display_name,
             window_rule=window_rule,
             exe=exe,
             launch={"command": exe_path or exe, "args": []} if (exe_path or exe) else {},

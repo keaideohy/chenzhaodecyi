@@ -471,7 +471,8 @@ class UIABackend:
             if action == "get_value":
                 return {"success": True, "value": self._read_value(control)}
             if action == "get_text":
-                return {"success": True, "value": _call(lambda: control.Name, "")}
+                # 文档类控件的正文不在 Name 里，统一走多模式取值
+                return {"success": True, "value": self._read_value(control)}
             if action == "toggle":
                 control.GetTogglePattern().Toggle()
                 return {"success": True, "action": "toggle"}
