@@ -109,6 +109,12 @@ class PersonalAI:
                 traceback.print_exc()
 
 def main():
+    # 图形界面：python main.py --gui
+    if any(arg in ("--gui", "-g") for arg in sys.argv[1:]):
+        from gui.app import launch
+        launch()
+        return
+
     print("="*70)
     print("🧠 自进化PersonalAI - 安装程序")
     print("="*70)

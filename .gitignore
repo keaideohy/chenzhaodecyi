@@ -38,3 +38,6 @@ _archive/
 # ===== 说明书运行态（待审版本与历史备份不入库）=====
 spec.pending.json
 spec.history/
+
+# ===== 多 AI 服务商配置（含 API Key，仅本地保留）=====
+personalAi/data/ai_providers.json

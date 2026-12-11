@@ -1,0 +1,1148 @@
+# -*- coding: utf-8 -*-
+"""
+PersonalAI 图形控制台
+
+把两件事从命令行搬到窗口里：
+1. 控制插件：看插件清单、看能力、直接执行、重新扫描界面
+2. 编写说明书：表单化编辑某个能力（用途/参数/步骤），保存走人工审核流程
+
+顺带一个 AI 协作页：配置多个 API（Gemini/Claude/ChatGPT/DeepSeek），
+填一份输入，让它们并行各做各的活。
+
+启动：
+    python personalAi/gui/app.py
+    python personalAi/main.py --gui
+"""
+import json
+import os
+import queue
+import sys
+import threading
+import traceback
+import tkinter as tk
+from tkinter import messagebox, simpledialog, ttk
+
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from appctl import BUILTIN_CAPABILITIES, get_hub  # noqa: E402
+from appctl import spec as spec_mod  # noqa: E402
+from core.multi_ai import (MultiAIHub, VENDOR_PRESETS, has_key,  # noqa: E402
+                           make_provider, vendor_label)
+
+APP_TITLE = "PersonalAI 控制台"
+UI_FONT = ("Microsoft YaHei UI", 10)
+UI_FONT_BOLD = ("Microsoft YaHei UI", 10, "bold")
+MONO_FONT = ("Consolas", 10)
+
+COLOR_MUTED = "#6b7280"
+COLOR_BG = "#f5f6f8"
+COLOR_CARD = "#ffffff"
+
+
+def pretty(value) -> str:
+    """把任意结果渲染成易读文本"""
+    if isinstance(value, str):
+        return value
+    try:
+        return json.dumps(value, ensure_ascii=False, indent=2)
+    except Exception:
+        return str(value)
+
+
+def json_or_empty(text: str, field: str):
+    text = (text or "").strip()
+    if not text:
+        return {}
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"{field} 不是合法 JSON: {e}") from e
+
+
+class PersonalAIGui(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(APP_TITLE)
+        self.geometry("1260x820")
+        self.minsize(1080, 700)
+        self.configure(bg=COLOR_BG)
+
+        self.hub = get_hub()
+        self.ai_hub = MultiAIHub()
+        self._queue: "queue.Queue" = queue.Queue()
+        self._busy = False
+
+        self._setup_style()
+        self._build_header()
+        self._build_statusbar()
+
+        self.notebook = ttk.Notebook(self)
+        self.notebook.pack(fill="both", expand=True, padx=8, pady=(0, 4))
+
+        self.tab_apps = AppsTab(self.notebook, self)
+        self.tab_spec = SpecTab(self.notebook, self)
+        self.tab_pending = PendingTab(self.notebook, self)
+        self.tab_ai = AITab(self.notebook, self)
+        self.tab_help = HelpTab(self.notebook, self)
+
+        self.notebook.add(self.tab_apps, text=" 应用控制 ")
+        self.notebook.add(self.tab_spec, text=" 说明书编辑 ")
+        self.notebook.add(self.tab_pending, text=" 待审审批 ")
+        self.notebook.add(self.tab_ai, text=" AI 协作 ")
+        self.notebook.add(self.tab_help, text=" 帮助 ")
+
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.after(80, self._poll)
+
+        self.log("控制台已启动。插件目录: " + self.hub.registry.apps_dir)
+        self.tab_apps.refresh(load=True)
+
+    # ---------- 基础设施 ----------
+
+    def _setup_style(self):
+        style = ttk.Style(self)
+        try:
+            style.theme_use("vista")
+        except tk.TclError:
+            pass
+        style.configure(".", font=UI_FONT)
+        style.configure("TNotebook", background=COLOR_BG)
+        style.configure("TNotebook.Tab", padding=(16, 7), font=UI_FONT)
+        style.configure("TFrame", background=COLOR_BG)
+        style.configure("Card.TFrame", background=COLOR_CARD)
+        style.configure("TLabel", background=COLOR_BG)
+        style.configure("Card.TLabel", background=COLOR_CARD)
+        style.configure("Muted.TLabel", background=COLOR_BG, foreground=COLOR_MUTED)
+        style.configure("Title.TLabel", background=COLOR_BG, font=("Microsoft YaHei UI", 15, "bold"))
+        style.configure("Treeview", font=UI_FONT, rowheight=25, background=COLOR_CARD,
+                        fieldbackground=COLOR_CARD)
+        style.configure("Treeview.Heading", font=UI_FONT_BOLD, padding=(6, 4))
+        style.configure("TButton", padding=(10, 5))
+        style.configure("Accent.TButton", padding=(12, 6), font=UI_FONT_BOLD)
+        style.configure("Status.TLabel", background="#eceef2", foreground="#374151")
+
+    def _build_header(self):
+        header = ttk.Frame(self, padding=(14, 10, 14, 6))
+        header.pack(fill="x")
+        ttk.Label(header, text="PersonalAI 控制台", style="Title.TLabel").pack(side="left")
+        ttk.Label(header,
+                  text="插件控制 · 说明书人工审核 · 多 AI 并行协作",
+                  style="Muted.TLabel").pack(side="left", padx=(14, 0), pady=(6, 0))
+        ttk.Button(header, text="刷新全部", command=self.refresh_all).pack(side="right")
+
+    def _build_statusbar(self):
+        bar = ttk.Frame(self, padding=(10, 4))
+        bar.pack(fill="x", side="bottom")
+        self.status_var = tk.StringVar(value="就绪")
+        ttk.Label(bar, textvariable=self.status_var, style="Status.TLabel",
+                  anchor="w").pack(side="left", fill="x", expand=True)
+        self.log_box = tk.Text(bar, height=4, font=MONO_FONT, bg="#1f2430", fg="#d7dce6",
+                               bd=0, padx=8, pady=6, wrap="word")
+        self.log_box.pack(fill="x", pady=(4, 0))
+        self.log_box.configure(state="disabled")
+
+    def log(self, message: str):
+        self.status_var.set(message.splitlines()[0][:160] if message else "")
+        self.log_box.configure(state="normal")
+        self.log_box.insert("end", message.rstrip() + "\n")
+        self.log_box.see("end")
+        self.log_box.configure(state="disabled")
+
+    def post(self, callback, payload):
+        """从工作线程安全地回到主线程"""
+        self._queue.put((callback, payload))
+
+    def submit(self, work, on_done, on_error=None):
+        """把阻塞操作丢到后台线程执行（UIA/adb 调用不能卡住窗口）"""
+        def runner():
+            try:
+                result = work()
+            except Exception as e:  # noqa: BLE001
+                self.post(on_error or (lambda err: self.log(f"操作失败: {err}")), e)
+                return
+            self.post(on_done, result)
+
+        threading.Thread(target=runner, daemon=True).start()
+
+    def _poll(self):
+        while True:
+            try:
+                callback, payload = self._queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                callback(payload)
+            except Exception:
+                self.log("界面回调异常:\n" + traceback.format_exc())
+        self.after(80, self._poll)
+
+    def refresh_all(self):
+        self.tab_apps.refresh(load=True)
+        self.tab_spec.refresh_plugins()
+        self.tab_pending.refresh()
+        self.tab_ai.refresh()
+
+    def _on_close(self):
+        try:
+            self.hub.registry.reload()
+        except Exception:
+            pass
+        self.destroy()
+
+
+class AppsTab(ttk.Frame):
+    """插件 + 能力 + 执行"""
+
+    def __init__(self, master, app: PersonalAIGui):
+        super().__init__(master, padding=10)
+        self.app = app
+        self.plugin_ids = {}
+
+        pane = ttk.Panedwindow(self, orient="horizontal")
+        pane.pack(fill="both", expand=True)
+
+        # ---- 左：插件列表 ----
+        left = ttk.Frame(pane)
+        pane.add(left, weight=1)
+        ttk.Label(left, text="插件清单", font=UI_FONT_BOLD).pack(anchor="w")
+        ttk.Label(left, text="每个软件一个插件目录，目录名即 app_id",
+                  style="Muted.TLabel").pack(anchor="w", pady=(0, 6))
+
+        cols = ("id", "name", "scope", "caps")
+        self.app_tree = ttk.Treeview(left, columns=cols, show="headings", selectmode="browse")
+        for col, text, width in (("id", "app_id", 130), ("name", "名称", 120),
+                                 ("scope", "层级/后端", 110), ("caps", "可执行/总数", 110)):
+            self.app_tree.heading(col, text=text)
+            self.app_tree.column(col, width=width, anchor="w")
+        self.app_tree.pack(fill="both", expand=True)
+        self.app_tree.bind("<<TreeviewSelect>>", self._on_plugin_select)
+
+        btns = ttk.Frame(left)
+        btns.pack(fill="x", pady=(8, 0))
+        ttk.Button(btns, text="刷新", command=lambda: self.refresh(load=True)).pack(side="left")
+        ttk.Button(btns, text="扫描界面", command=self.probe_selected).pack(side="left", padx=6)
+        ttk.Button(btns, text="查看说明书", command=self.show_spec).pack(side="left")
+
+        # ---- 右：能力 + 执行 ----
+        right = ttk.Frame(pane)
+        pane.add(right, weight=3)
+        self.title_var = tk.StringVar(value="请选择左侧插件")
+        ttk.Label(right, textvariable=self.title_var, font=UI_FONT_BOLD).pack(anchor="w")
+
+        cap_cols = ("name", "title", "status", "steps")
+        self.cap_tree = ttk.Treeview(right, columns=cap_cols, show="headings", height=9,
+                                     selectmode="browse")
+        for col, text, width in (("name", "能力", 190), ("title", "用途", 280),
+                                 ("status", "状态", 80), ("steps", "步骤", 220)):
+            self.cap_tree.heading(col, text=text)
+            self.cap_tree.column(col, width=width, anchor="w")
+        self.cap_tree.pack(fill="both", expand=True, pady=(6, 0))
+        self.cap_tree.tag_configure("approved", foreground="#0f766e")
+        self.cap_tree.tag_configure("draft", foreground="#9a3412")
+        self.cap_tree.tag_configure("pending", foreground="#1d4ed8")
+        self.cap_tree.tag_configure("rejected", foreground="#b91c1c")
+        self.cap_tree.bind("<<TreeviewSelect>>", self._on_cap_select)
+
+        run_box = ttk.LabelFrame(right, text="执行", padding=8)
+        run_box.pack(fill="both", padx=0, pady=(10, 0))
+        top = ttk.Frame(run_box)
+        top.pack(fill="x")
+        ttk.Label(top, text="能力").pack(side="left")
+        self.cap_var = tk.StringVar()
+        self.cap_combo = ttk.Combobox(top, textvariable=self.cap_var, width=34)
+        self.cap_combo.pack(side="left", padx=(6, 12))
+        ttk.Label(top, text="参数 JSON").pack(side="left")
+        self.run_btn = ttk.Button(top, text="执行", style="Accent.TButton", command=self.run_cap)
+        self.run_btn.pack(side="right")
+
+        self.params_box = tk.Text(run_box, height=4, font=MONO_FONT, wrap="none")
+        self.params_box.pack(fill="x", pady=(6, 0))
+        ttk.Label(run_box, text="结果", font=UI_FONT_BOLD).pack(anchor="w", pady=(8, 2))
+        self.result_box = tk.Text(run_box, height=9, font=MONO_FONT, wrap="word")
+        self.result_box.pack(fill="both", expand=True)
+
+    # ---------- 刷新 ----------
+
+    def refresh(self, load: bool = False):
+        if load:
+            self.app.hub.registry.reload()
+        plugins = self.app.hub.registry.all()
+        self.app_tree.delete(*self.app_tree.get_children())
+        self.plugin_ids = {}
+        for p in plugins:
+            scope = p.manifest.get("scope") or "app"
+            backend = p.manifest.get("backend") or ("uia" if scope == "app" else "-")
+            approved = len(p.capabilities())
+            total = len(p.capabilities(include_unapproved=True))
+            iid = self.app_tree.insert("", "end", values=(
+                p.app_id, p.name, f"{scope}/{backend}", f"{approved}/{total}"))
+            self.plugin_ids[iid] = p.app_id
+        self.app.log(f"已加载 {len(plugins)} 个插件")
+
+    def _selected_plugin(self):
+        sel = self.app_tree.selection()
+        if not sel:
+            return None
+        return self.app.hub.registry.get(self.plugin_ids.get(sel[0], ""))
+
+    def _on_plugin_select(self, _event=None):
+        plugin = self._selected_plugin()
+        if plugin is None:
+            return
+        self.title_var.set(f"{plugin.name}（{plugin.app_id}） · {plugin.exe or '无 exe'}")
+        self.cap_tree.delete(*self.cap_tree.get_children())
+        caps = plugin.capabilities(include_unapproved=True)
+        for name, cap in caps.items():
+            status = cap.get("status") or "draft"
+            steps = " -> ".join(s.get("action", "") for s in cap.get("steps") or [])
+            self.cap_tree.insert("", "end", values=(
+                name, cap.get("title") or cap.get("description", "")[:40], status, steps),
+                tags=(status,))
+        self.cap_combo.configure(values=list(BUILTIN_CAPABILITIES) + list(caps))
+        self.cap_var.set("")
+        self.params_box.delete("1.0", "end")
+
+    def _on_cap_select(self, _event=None):
+        plugin = self._selected_plugin()
+        sel = self.cap_tree.selection()
+        if plugin is None or not sel:
+            return
+        name = self.cap_tree.item(sel[0], "values")[0]
+        cap = plugin.capabilities(include_unapproved=True).get(name) or {}
+        self.cap_var.set(name)
+        self.params_box.delete("1.0", "end")
+        params = cap.get("params") or {}
+        if params:
+            skeleton = {k: "" for k in params}
+            self.params_box.insert("1.0", json.dumps(skeleton, ensure_ascii=False, indent=2))
+
+    # ---------- 操作 ----------
+
+    def probe_selected(self):
+        plugin = self._selected_plugin()
+        if plugin is None:
+            messagebox.showinfo("提示", "先在左侧选择一个插件")
+            return
+        self.app.log(f"正在扫描 {plugin.app_id} 的界面控件（窗口需已打开）...")
+
+        def done(result):
+            self.app.log(pretty(result.get("result") or result.get("error") or result))
+            self.refresh(load=True)
+            self.app.tab_pending.refresh()
+
+        self.app.submit(lambda: self.app.hub.handle(f"probe {plugin.app_id}"), done)
+
+    def show_spec(self):
+        plugin = self._selected_plugin()
+        if plugin is None:
+            messagebox.showinfo("提示", "先在左侧选择一个插件")
+            return
+        _show_text_window(self, f"{plugin.app_id} 说明书", spec_mod.render_text(plugin.spec))
+
+    def run_cap(self):
+        plugin = self._selected_plugin()
+        capability = self.cap_var.get().strip()
+        if plugin is None or not capability:
+            messagebox.showinfo("提示", "先选择插件和能力")
+            return
+        try:
+            params = json_or_empty(self.params_box.get("1.0", "end"), "参数")
+        except ValueError as e:
+            messagebox.showerror("参数错误", str(e))
+            return
+
+        self.run_btn.configure(state="disabled")
+        self.result_box.delete("1.0", "end")
+        self.result_box.insert("1.0", "正在执行...")
+        self.app.log(f"执行 {plugin.app_id} / {capability}")
+
+        def done(result):
+            self.run_btn.configure(state="normal")
+            self.result_box.delete("1.0", "end")
+            self.result_box.insert("1.0", pretty(result))
+            flag = "成功" if result.get("success") else "失败"
+            self.app.log(f"{plugin.app_id} / {capability}: {flag} "
+                         f"({result.get('elapsed', '-')}s)")
+
+        def failed(err):
+            self.run_btn.configure(state="normal")
+            self.result_box.delete("1.0", "end")
+            self.result_box.insert("1.0", f"执行异常: {err}")
+            self.app.log(f"执行异常: {err}")
+
+        self.app.submit(
+            lambda: self.app.hub.runtime.execute(plugin.app_id, capability, params),
+            done, failed)
+
+
+class SpecTab(ttk.Frame):
+    """说明书可视化编辑"""
+
+    STATUS_OPTIONS = ("draft", "pending", "approved", "rejected")
+
+    def __init__(self, master, app: PersonalAIGui):
+        super().__init__(master, padding=10)
+        self.app = app
+        self.plugin_labels = {}
+        self.current_plugin = None
+        self.original_name = ""
+
+        head = ttk.Frame(self)
+        head.pack(fill="x")
+        ttk.Label(head, text="插件").pack(side="left")
+        self.plugin_var = tk.StringVar()
+        self.plugin_combo = ttk.Combobox(head, textvariable=self.plugin_var, width=32,
+                                         state="readonly")
+        self.plugin_combo.pack(side="left", padx=(6, 16))
+        self.plugin_combo.bind("<<ComboboxSelected>>", lambda _e: self.load_plugin())
+
+        ttk.Label(head, text="能力").pack(side="left")
+        self.cap_var = tk.StringVar()
+        self.cap_combo = ttk.Combobox(head, textvariable=self.cap_var, width=34)
+        self.cap_combo.pack(side="left", padx=(6, 6))
+        self.cap_combo.bind("<<ComboboxSelected>>", lambda _e: self.load_capability())
+        ttk.Button(head, text="载入", command=self.load_capability).pack(side="left")
+        ttk.Button(head, text="新建能力", command=self.new_capability).pack(side="left", padx=6)
+        ttk.Button(head, text="整份说明书", command=self.show_whole).pack(side="right")
+
+        form = ttk.Frame(self)
+        form.pack(fill="both", expand=True, pady=(10, 0))
+        form.columnconfigure(1, weight=1)
+        form.columnconfigure(3, weight=1)
+
+        self.name_entry = self._row_entry(form, 0, "能力名", 0)
+        self.title_entry = self._row_entry(form, 0, "标题", 2)
+        self.keywords_entry = self._row_entry(form, 1, "关键词", 0)
+        self.status_var = tk.StringVar(value="draft")
+        ttk.Label(form, text="状态").grid(row=1, column=2, sticky="e", padx=(12, 6), pady=4)
+        ttk.Combobox(form, textvariable=self.status_var, values=self.STATUS_OPTIONS,
+                     state="readonly", width=16).grid(row=1, column=3, sticky="w", pady=4)
+
+        ttk.Label(form, text="用途说明").grid(row=2, column=0, sticky="ne", padx=(0, 6), pady=4)
+        self.desc_box = tk.Text(form, height=3, font=UI_FONT, wrap="word")
+        self.desc_box.grid(row=2, column=1, columnspan=3, sticky="nsew", pady=4)
+        ttk.Label(form, text="关键词用逗号分隔；用途说明会用于语义匹配").grid(
+            row=3, column=1, columnspan=3, sticky="w")
+        form.rowconfigure(3, weight=0)
+
+        lower = ttk.Frame(self)
+        lower.pack(fill="both", expand=True, pady=(8, 0))
+        lower.columnconfigure(0, weight=1)
+        lower.columnconfigure(1, weight=2)
+
+        ttk.Label(lower, text="参数定义（JSON：参数名 -> {required, description}）").grid(
+            row=0, column=0, sticky="w")
+        self.params_box = tk.Text(lower, height=9, font=MONO_FONT, wrap="none")
+        self.params_box.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+
+        ttk.Label(lower, text="步骤（JSON 数组：action / selector / params / wait_after）").grid(
+            row=0, column=1, sticky="w")
+        self.steps_box = tk.Text(lower, height=9, font=MONO_FONT, wrap="none")
+        self.steps_box.grid(row=1, column=1, sticky="nsew")
+        lower.rowconfigure(1, weight=1)
+
+        actions = ttk.Frame(self)
+        actions.pack(fill="x", pady=(10, 0))
+        ttk.Label(actions, text="保存为待审 = 进入审批流程；直接保存 = 跳过审核并写入正式说明书",
+                  style="Muted.TLabel").pack(side="left")
+        ttk.Button(actions, text="直接保存", command=self.save_direct).pack(side="right")
+        ttk.Button(actions, text="保存为待审", style="Accent.TButton",
+                   command=self.save_pending).pack(side="right", padx=8)
+
+        self.refresh_plugins()
+
+    def _row_entry(self, parent, row: int, label: str, col: int) -> ttk.Entry:
+        ttk.Label(parent, text=label).grid(row=row, column=col, sticky="e", padx=(0, 6), pady=4)
+        entry = ttk.Entry(parent)
+        entry.grid(row=row, column=col + 1, sticky="ew", pady=4,
+                   padx=(0, 12 if col == 0 else 0))
+        return entry
+
+    # ---------- 数据加载 ----------
+
+    def refresh_plugins(self):
+        plugins = self.app.hub.registry.all()
+        values = []
+        self.plugin_labels = {}
+        for p in plugins:
+            label = f"{p.name}（{p.app_id}）"
+            values.append(label)
+            self.plugin_labels[label] = p.app_id
+        self.plugin_combo.configure(values=values)
+        if values and self.plugin_var.get() not in values:
+            self.plugin_var.set(values[0])
+            self.load_plugin()
+
+    def load_plugin(self):
+        app_id = self.plugin_labels.get(self.plugin_var.get())
+        self.current_plugin = self.app.hub.registry.get(app_id) if app_id else None
+        caps = list((self.current_plugin.capabilities(include_unapproved=True)
+                     if self.current_plugin else {}).keys())
+        self.cap_combo.configure(values=caps)
+        self.cap_var.set("")
+        self.clear_form()
+        self.app.log(f"说明书编辑: {app_id or '-'}，共 {len(caps)} 个能力")
+
+    def clear_form(self):
+        self.original_name = ""
+        for entry in (self.name_entry, self.title_entry, self.keywords_entry):
+            entry.delete(0, "end")
+        self.status_var.set("draft")
+        for box in (self.desc_box, self.params_box, self.steps_box):
+            box.delete("1.0", "end")
+        self.params_box.insert("1.0", "{}")
+        self.steps_box.insert("1.0", "[]")
+
+    def load_capability(self):
+        if self.current_plugin is None:
+            return
+        name = self.cap_var.get().strip()
+        cap = self.current_plugin.capabilities(include_unapproved=True).get(name)
+        if not cap:
+            self.app.log(f"{name}: 新能力，表单为空，填写后保存")
+            self.original_name = ""
+            self.clear_form()
+            self.name_entry.insert(0, name)
+            return
+        self.clear_form()
+        self.original_name = name
+        self.name_entry.insert(0, name)
+        self.title_entry.insert(0, cap.get("title", ""))
+        self.keywords_entry.insert(0, ", ".join(cap.get("keywords") or []))
+        self.status_var.set(cap.get("status") or "draft")
+        self.desc_box.insert("1.0", cap.get("description", ""))
+        self.params_box.delete("1.0", "end")
+        self.params_box.insert("1.0", pretty(cap.get("params") or {}))
+        self.steps_box.delete("1.0", "end")
+        self.steps_box.insert("1.0", pretty(cap.get("steps") or []))
+        self.app.log(f"已载入 {name}（状态 {cap.get('status') or 'draft'}）")
+
+    def new_capability(self):
+        self.clear_form()
+        self.app.log("新建能力：填写能力名、用途和步骤后保存")
+
+    def show_whole(self):
+        if self.current_plugin is None:
+            return
+        _show_text_window(self, f"{self.current_plugin.app_id} 说明书",
+                          spec_mod.render_text(self.current_plugin.spec))
+
+    # ---------- 组装与保存 ----------
+
+    def _build_capability(self):
+        name = self.name_entry.get().strip()
+        if not name:
+            raise ValueError("能力名不能为空")
+        params = json_or_empty(self.params_box.get("1.0", "end"), "参数定义")
+        steps = json_or_empty(self.steps_box.get("1.0", "end"), "步骤")
+        if not isinstance(params, dict):
+            raise ValueError("参数定义必须是 JSON 对象")
+        if not isinstance(steps, list) or not steps:
+            raise ValueError("步骤必须是非空 JSON 数组")
+        keywords = [k.strip() for k in
+                    self.keywords_entry.get().replace("，", ",").split(",") if k.strip()]
+        return name, {
+            "title": self.title_entry.get().strip() or name,
+            "description": self.desc_box.get("1.0", "end").strip(),
+            "keywords": keywords,
+            "status": self.status_var.get() or "draft",
+            "params": params,
+            "steps": steps,
+        }
+
+    def save_pending(self):
+        if self.current_plugin is None:
+            messagebox.showinfo("提示", "先选择插件")
+            return
+        try:
+            name, cap = self._build_capability()
+        except ValueError as e:
+            messagebox.showerror("校验失败", str(e))
+            return
+
+        plugin = self.current_plugin
+        pending = plugin.load_pending() or json.loads(json.dumps(plugin.spec))
+        pending.setdefault("capabilities", {})
+        if self.original_name and self.original_name != name:
+            pending["capabilities"].pop(self.original_name, None)
+        pending["capabilities"][name] = cap
+        pending["app_id"] = plugin.app_id
+        pending["app_name"] = plugin.name
+        pending["updated_by"] = "human"
+
+        errors = spec_mod.validate(pending)
+        if errors:
+            messagebox.showerror("说明书校验失败", "\n".join(errors[:8]))
+            return
+        plugin.save_pending(pending)
+        self.original_name = name
+        self.cap_var.set(name)
+        self.cap_combo.configure(values=list(pending["capabilities"].keys()))
+        self.app.tab_pending.refresh()
+        self.app.log(f"{plugin.app_id}: 能力「{name}」已写入待审说明书，等待审批")
+        messagebox.showinfo("已提交待审", "已写入 spec.pending.json，去「待审审批」页核准。")
+
+    def save_direct(self):
+        if self.current_plugin is None:
+            messagebox.showinfo("提示", "先选择插件")
+            return
+        try:
+            name, cap = self._build_capability()
+        except ValueError as e:
+            messagebox.showerror("校验失败", str(e))
+            return
+        if not messagebox.askyesno("确认", "直接保存会跳过人工审核，立即生效。继续？"):
+            return
+
+        plugin = self.current_plugin
+        spec = json.loads(json.dumps(plugin.spec))
+        spec.setdefault("capabilities", {})
+        if self.original_name and self.original_name != name:
+            spec["capabilities"].pop(self.original_name, None)
+        spec["capabilities"][name] = cap
+        errors = spec_mod.validate(spec)
+        if errors:
+            messagebox.showerror("说明书校验失败", "\n".join(errors[:8]))
+            return
+        plugin.spec = spec
+        plugin.save_spec()
+        plugin.reload()
+        self.current_plugin = plugin
+        self.original_name = name
+        self.cap_combo.configure(values=list(plugin.capabilities(include_unapproved=True).keys()))
+        self.app.tab_apps.refresh()
+        self.app.tab_pending.refresh()
+        self.app.log(f"{plugin.app_id}: 能力「{name}」已写入正式说明书（v{spec.get('spec_version')}）")
+
+
+class PendingTab(ttk.Frame):
+    """待审说明书：看差异、勾选、核准或驳回"""
+
+    def __init__(self, master, app: PersonalAIGui):
+        super().__init__(master, padding=10)
+        self.app = app
+        self.rows = {}
+        self.checked = set()
+
+        ttk.Label(self, text="待审说明书", font=UI_FONT_BOLD).pack(anchor="w")
+        ttk.Label(self, text="AI 扫描/优化生成的能力默认 draft，勾选核准后才可执行。"
+                             "未勾选的能力不会合入，待审文件提交后即被删除。",
+                  style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+
+        pane = ttk.Panedwindow(self, orient="vertical")
+        pane.pack(fill="both", expand=True)
+
+        upper = ttk.Frame(pane)
+        pane.add(upper, weight=3)
+        cols = ("check", "app", "cap", "change", "title")
+        self.tree = ttk.Treeview(upper, columns=cols, show="headings", selectmode="browse")
+        for col, text, width in (("check", "核准", 52), ("app", "插件", 130),
+                                 ("cap", "能力", 220), ("change", "变更", 80),
+                                 ("title", "用途", 360)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tag_configure("added", foreground="#0f766e")
+        self.tree.tag_configure("changed", foreground="#1d4ed8")
+        self.tree.tag_configure("removed", foreground="#b91c1c")
+        self.tree.bind("<<TreeviewSelect>>", self._show_detail)
+        self.tree.bind("<Double-1>", self._toggle_by_event)
+
+        lower = ttk.Frame(pane)
+        pane.add(lower, weight=2)
+        ttk.Label(lower, text="变更详情（选中行查看）").pack(anchor="w")
+        self.detail = tk.Text(lower, height=12, font=MONO_FONT, wrap="word")
+        self.detail.pack(fill="both", expand=True)
+
+        actions = ttk.Frame(self)
+        actions.pack(fill="x", pady=(8, 0))
+        ttk.Button(actions, text="刷新", command=self.refresh).pack(side="left")
+        ttk.Button(actions, text="全选", command=lambda: self._set_all(True)).pack(side="left", padx=6)
+        ttk.Button(actions, text="全不选", command=lambda: self._set_all(False)).pack(side="left")
+        ttk.Button(actions, text="切换勾选", command=self._toggle_selected).pack(side="left", padx=6)
+        ttk.Button(actions, text="驳回", command=self.reject).pack(side="right")
+        ttk.Button(actions, text="核准勾选", style="Accent.TButton",
+                   command=self.approve).pack(side="right", padx=8)
+
+    # ---------- 数据 ----------
+
+    def refresh(self):
+        self.tree.delete(*self.tree.get_children())
+        self.rows.clear()
+        self.checked.clear()
+        self.detail.delete("1.0", "end")
+        self.app.hub.registry.reload()
+        total = 0
+        for plugin in self.app.hub.registry.all():
+            pending = plugin.load_pending()
+            if not pending:
+                continue
+            diff = spec_mod.diff(plugin.spec, pending)
+            caps = pending.get("capabilities") or {}
+            for change, names in (("新增", diff["added"]), ("修改", diff["changed"]),
+                                  ("删除", diff["removed"])):
+                for name in names:
+                    cap = caps.get(name) or {}
+                    title = (cap.get("title") or cap.get("description") or "")[:80]
+                    iid = self.tree.insert("", "end", values=(
+                        "☐", plugin.app_id, name, change, title), tags=(change,))
+                    self.rows[iid] = {"app": plugin.app_id, "cap": name, "change": change}
+                    total += 1
+        self.app.log(f"待审条目 {total} 个")
+
+    def _set_checked(self, iid: str, checked: bool):
+        values = list(self.tree.item(iid, "values"))
+        values[0] = "☑" if checked else "☐"
+        self.tree.item(iid, values=values)
+        if checked:
+            self.checked.add(iid)
+        else:
+            self.checked.discard(iid)
+
+    def _set_all(self, checked: bool):
+        for iid in self.rows:
+            self._set_checked(iid, checked)
+
+    def _toggle_selected(self):
+        for iid in self.tree.selection():
+            self._set_checked(iid, iid not in self.checked)
+
+    def _toggle_by_event(self, event):
+        iid = self.tree.identify_row(event.y)
+        if not iid:
+            return
+        column = self.tree.identify_column(event.x)
+        if column == "#1":
+            self._set_checked(iid, iid not in self.checked)
+
+    def _show_detail(self, _event=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        row = self.rows.get(sel[0])
+        if not row:
+            return
+        plugin = self.app.hub.registry.get(row["app"])
+        if plugin is None:
+            return
+        pending = plugin.load_pending() or {}
+        new_cap = (pending.get("capabilities") or {}).get(row["cap"]) or {}
+        old_cap = (plugin.spec.get("capabilities") or {}).get(row["cap"]) or {}
+        text = [f"【{row['change']}】{row['app']} / {row['cap']}", "", "— 待审版本 —",
+                pretty(new_cap), "", "— 当前正式版本 —", pretty(old_cap)]
+        self.detail.delete("1.0", "end")
+        self.detail.insert("1.0", "\n".join(text))
+
+    # ---------- 审批 ----------
+
+    def approve(self):
+        groups = {}
+        for iid in self.checked:
+            row = self.rows.get(iid)
+            if row and row["change"] != "删除":
+                groups.setdefault(row["app"], []).append(row["cap"])
+        if not groups:
+            messagebox.showinfo("提示", "没有勾选任何可合入的能力（删除项不会被合并）")
+            return
+        if not messagebox.askyesno("确认核准", "将核准以下插件的能力变更：\n" +
+                                   "\n".join(f"{k}: {len(v)} 项" for k, v in groups.items())):
+            return
+
+        def work():
+            out = []
+            for app_id, caps in groups.items():
+                plugin = self.app.hub.registry.get(app_id)
+                if plugin is None:
+                    out.append(f"{app_id}: 插件已不存在")
+                    continue
+                try:
+                    merged = plugin.approve(caps)
+                    out.append(f"{app_id}: 已核准 {len(caps)} 项，说明书 "
+                               f"v{merged.get('spec_version')}，可执行 "
+                               f"{len(plugin.capabilities())} 个")
+                except Exception as e:  # noqa: BLE001
+                    out.append(f"{app_id}: 核准失败 - {e}")
+            return out
+
+        def done(lines):
+            for line in lines:
+                self.app.log(line)
+            self.refresh()
+            self.app.tab_apps.refresh()
+
+        self.app.submit(work, done)
+
+    def reject(self):
+        apps = {self.rows[iid]["app"] for iid in
+                (self.tree.selection() or list(self.rows.keys())) if iid in self.rows}
+        if not apps:
+            messagebox.showinfo("提示", "没有待审说明书")
+            return
+        reason = simpledialog.askstring("驳回", f"驳回 {', '.join(sorted(apps))} 的待审版本，原因：",
+                                        parent=self)
+        if reason is None:
+            return
+
+        def work():
+            out = []
+            for app_id in apps:
+                plugin = self.app.hub.registry.get(app_id)
+                if plugin and plugin.reject_pending(reason):
+                    out.append(f"{app_id}: 已驳回")
+                else:
+                    out.append(f"{app_id}: 没有待审说明书")
+            return out
+
+        def done(lines):
+            for line in lines:
+                self.app.log(line)
+            self.refresh()
+
+        self.app.submit(work, done)
+
+
+class AITab(ttk.Frame):
+    """多 API 并行协作"""
+
+    def __init__(self, master, app: PersonalAIGui):
+        super().__init__(master, padding=10)
+        self.app = app
+        self.running = False
+        self.editing_original = ""
+        self.result_rows = {}
+
+        ttk.Label(self, text="AI 协作", font=UI_FONT_BOLD).pack(anchor="w")
+        ttk.Label(self,
+                  text="给每个 API 一句「它负责什么」，填一份共同输入，并行执行。"
+                       "密钥仅保存在本地 personalAi/data/ai_providers.json（已加入 .gitignore）。",
+                  style="Muted.TLabel").pack(anchor="w", pady=(0, 8))
+
+        pane = ttk.Panedwindow(self, orient="vertical")
+        pane.pack(fill="both", expand=True)
+
+        top = ttk.Frame(pane)
+        pane.add(top, weight=3)
+        top.columnconfigure(0, weight=3)
+        top.columnconfigure(1, weight=2)
+
+        left = ttk.Frame(top)
+        left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        cols = ("name", "vendor", "model", "key", "task")
+        self.tree = ttk.Treeview(left, columns=cols, show="headings", height=7,
+                                 selectmode="extended")
+        for col, text, width in (("name", "名称", 130), ("vendor", "厂商", 130),
+                                 ("model", "模型", 150), ("key", "密钥", 70),
+                                 ("task", "任务", 280)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<<TreeviewSelect>>", self._on_select)
+        ttk.Label(left, text="选中一行编辑；Ctrl/Shift 可多选后并行执行",
+                  style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+
+        right = ttk.LabelFrame(top, text="服务商配置", padding=8)
+        right.grid(row=0, column=1, sticky="nsew")
+        right.columnconfigure(1, weight=1)
+
+        self.name_entry = self._field(right, 0, "名称")
+        self.vendor_combo = ttk.Combobox(right, values=list(VENDOR_PRESETS.keys()),
+                                         state="readonly", width=16)
+        self.vendor_combo.grid(row=0, column=3, sticky="w", pady=3)
+        self.vendor_combo.bind("<<ComboboxSelected>>", self._on_vendor_change)
+        ttk.Label(right, text="厂商").grid(row=0, column=2, sticky="e", padx=(8, 4))
+
+        self.base_entry = self._field(right, 1, "Base URL")
+        self.model_entry = self._field(right, 2, "模型")
+        self.key_entry = self._field(right, 3, "API Key", show="*")
+        self.show_key = tk.BooleanVar(value=False)
+        ttk.Checkbutton(right, text="显示", variable=self.show_key,
+                        command=self._toggle_key).grid(row=3, column=2, sticky="w")
+
+        ttk.Label(right, text="任务").grid(row=4, column=0, sticky="ne", pady=3)
+        self.task_box = tk.Text(right, height=3, font=UI_FONT, wrap="word")
+        self.task_box.grid(row=4, column=1, columnspan=3, sticky="nsew", pady=3)
+        self.enabled_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(right, text="参与执行", variable=self.enabled_var).grid(
+            row=5, column=1, sticky="w")
+        right.rowconfigure(4, weight=1)
+
+        btns = ttk.Frame(right)
+        btns.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        ttk.Button(btns, text="新增", command=self.new_provider).pack(side="left")
+        ttk.Button(btns, text="保存配置", style="Accent.TButton",
+                   command=self.save_provider).pack(side="left", padx=6)
+        ttk.Button(btns, text="删除", command=self.delete_provider).pack(side="right")
+
+        bottom = ttk.Frame(pane)
+        pane.add(bottom, weight=3)
+        bottom.columnconfigure(0, weight=1)
+        bottom.columnconfigure(1, weight=2)
+
+        input_card = ttk.LabelFrame(bottom, text="共同输入（资料 / 需求 / 原文）", padding=8)
+        input_card.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        input_card.rowconfigure(0, weight=1)
+        input_card.columnconfigure(0, weight=1)
+        self.input_box = tk.Text(input_card, height=8, font=UI_FONT, wrap="word")
+        self.input_box.grid(row=0, column=0, sticky="nsew")
+
+        run_row = ttk.Frame(input_card)
+        run_row.grid(row=1, column=0, sticky="ew", pady=(8, 0))
+        self.run_btn = ttk.Button(run_row, text="并行执行选中", style="Accent.TButton",
+                                  command=self.run_parallel)
+        self.run_btn.pack(side="left")
+        ttk.Button(run_row, text="全选服务商", command=self._select_all).pack(side="left", padx=6)
+
+        out_card = ttk.LabelFrame(bottom, text="结果", padding=8)
+        out_card.grid(row=0, column=1, sticky="nsew")
+
+        status_cols = ("provider", "state", "elapsed")
+        self.result_tree = ttk.Treeview(out_card, columns=status_cols, show="headings",
+                                        height=4)
+        for col, text, width in (("provider", "服务商", 150), ("state", "状态", 110),
+                                 ("elapsed", "耗时", 80)):
+            self.result_tree.heading(col, text=text)
+            self.result_tree.column(col, width=width, anchor="w")
+        self.result_tree.pack(fill="x")
+        self.output = tk.Text(out_card, height=10, font=MONO_FONT, wrap="word")
+        self.output.pack(fill="both", expand=True, pady=(6, 0))
+
+        self.refresh()
+
+    def _field(self, parent, row: int, label: str, show: str = "") -> ttk.Entry:
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="e", padx=(0, 6), pady=3)
+        entry = ttk.Entry(parent, show=show)
+        entry.grid(row=row, column=1, sticky="ew", pady=3)
+        return entry
+
+    def _toggle_key(self):
+        self.key_entry.configure(show="" if self.show_key.get() else "*")
+
+    # ---------- 配置 ----------
+
+    def refresh(self):
+        providers = self.app.ai_hub.providers()
+        self.tree.delete(*self.tree.get_children())
+        for p in providers:
+            self.tree.insert("", "end", iid=p["name"], values=(
+                p.get("name", ""), vendor_label(p.get("vendor", "")),
+                p.get("model", ""), "已配置" if has_key(p) else "缺失",
+                (p.get("task") or "").replace("\n", " ")[:60]))
+        if providers and not self.tree.selection():
+            self.tree.selection_set(providers[0]["name"])
+
+    def _select_all(self):
+        self.tree.selection_set(self.tree.get_children())
+
+    def _on_select(self, _event=None):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        provider = self.app.ai_hub.get(sel[0])
+        if not provider:
+            return
+        self.editing_original = provider.get("name", "")
+        self.name_entry.delete(0, "end")
+        self.name_entry.insert(0, provider.get("name", ""))
+        self.vendor_combo.set(provider.get("vendor") or "custom")
+        self.base_entry.delete(0, "end")
+        self.base_entry.insert(0, provider.get("base_url", ""))
+        self.model_entry.delete(0, "end")
+        self.model_entry.insert(0, provider.get("model", ""))
+        self.key_entry.delete(0, "end")
+        self.key_entry.insert(0, provider.get("api_key", ""))
+        self.task_box.delete("1.0", "end")
+        self.task_box.insert("1.0", provider.get("task", ""))
+        self.enabled_var.set(bool(provider.get("enabled", True)))
+
+    def _on_vendor_change(self, _event=None):
+        preset = VENDOR_PRESETS.get(self.vendor_combo.get()) or VENDOR_PRESETS["custom"]
+        base = self.base_entry.get().strip()
+        model = self.model_entry.get().strip()
+        current_vendor = None
+        if self.editing_original:
+            provider = self.app.ai_hub.get(self.editing_original) or {}
+            current_vendor = provider.get("vendor")
+        old = VENDOR_PRESETS.get(current_vendor or "") or {}
+        if not base or base == old.get("base_url"):
+            self.base_entry.delete(0, "end")
+            self.base_entry.insert(0, preset["base_url"])
+        if not model or model == old.get("model"):
+            self.model_entry.delete(0, "end")
+            self.model_entry.insert(0, preset["model"])
+
+    def new_provider(self):
+        self.editing_original = ""
+        self.tree.selection_remove(*self.tree.selection())
+        for entry in (self.name_entry, self.base_entry, self.model_entry, self.key_entry):
+            entry.delete(0, "end")
+        self.vendor_combo.set("custom")
+        self.task_box.delete("1.0", "end")
+        self.enabled_var.set(True)
+        self.name_entry.focus_set()
+        self.app.log("新增服务商：填写名称/厂商/密钥/任务后点「保存配置」")
+
+    def save_provider(self):
+        name = self.name_entry.get().strip()
+        if not name:
+            messagebox.showerror("校验失败", "服务商名称不能为空")
+            return
+        vendor = self.vendor_combo.get() or "custom"
+        provider = make_provider(
+            name, vendor,
+            api_key=self.key_entry.get().strip(),
+            base_url=self.base_entry.get().strip(),
+            model=self.model_entry.get().strip(),
+            task=self.task_box.get("1.0", "end").strip(),
+            enabled=self.enabled_var.get())
+        if self.editing_original and self.editing_original != name:
+            self.app.ai_hub.remove(self.editing_original)
+        self.app.ai_hub.upsert(provider)
+        self.editing_original = name
+        self.refresh()
+        self.tree.selection_set(name)
+        self.app.log(f"服务商 {name} 已保存")
+
+    def delete_provider(self):
+        sel = self.tree.selection()
+        if not sel:
+            return
+        if not messagebox.askyesno("确认", f"删除服务商 {', '.join(sel)}？"):
+            return
+        for name in sel:
+            self.app.ai_hub.remove(name)
+        self.editing_original = ""
+        self.refresh()
+        self.app.log("已删除选中的服务商")
+
+    # ---------- 并行执行 ----------
+
+    def run_parallel(self):
+        if self.running:
+            messagebox.showinfo("提示", "上一轮还在执行，请稍等")
+            return
+        names = list(self.tree.selection())
+        if not names:
+            messagebox.showinfo("提示", "先在列表里选中要执行的服务商（可多选）")
+            return
+        text = self.input_box.get("1.0", "end").strip()
+        if not text:
+            messagebox.showinfo("提示", "请填写共同输入（资料/需求/原文）")
+            return
+        missing = [n for n in names
+                   if not has_key(self.app.ai_hub.get(n) or {})]
+        if missing:
+            messagebox.showerror("密钥缺失", "以下服务商没有配置 API Key：\n" +
+                                 "\n".join(missing))
+            return
+
+        self.running = True
+        self.run_btn.configure(state="disabled")
+        self.output.delete("1.0", "end")
+        self.result_tree.delete(*self.result_tree.get_children())
+        self.result_rows = {}
+        for name in names:
+            iid = self.result_tree.insert("", "end", values=(name, "等待中", "-"))
+            self.result_rows[name] = iid
+        self.app.log(f"并行执行 {len(names)} 个服务商...")
+
+        self.app.ai_hub.run_async(
+            names, text,
+            on_result=lambda result: self.app.post(self._on_result, result),
+            on_done=lambda store: self.app.post(self._on_done, store))
+
+    def _on_result(self, result):
+        name = result.get("provider")
+        iid = self.result_rows.get(name)
+        state = "完成" if result.get("success") else "失败"
+        if iid:
+            self.result_tree.item(iid, values=(
+                name, state, f"{result.get('elapsed', '-')}s"))
+        header = f"══ {name} · {state} · {result.get('elapsed', '-')}s ══\n"
+        body = result.get("result") if result.get("success") else f"[错误] {result.get('error')}"
+        self.output.insert("end", header + (body or "") + "\n\n")
+        self.output.see("end")
+        if not result.get("success"):
+            self.app.log(f"{name} 调用失败: {result.get('error')}")
+
+    def _on_done(self, store):
+        self.running = False
+        self.run_btn.configure(state="normal")
+        ok = sum(1 for r in store.values() if r.get("success"))
+        self.app.log(f"并行执行完成: 成功 {ok}/{len(store)}")
+
+
+class HelpTab(ttk.Frame):
+    """使用说明"""
+
+    def __init__(self, master, app: PersonalAIGui):
+        super().__init__(master, padding=10)
+        self.app = app
+        text = tk.Text(self, font=UI_FONT, wrap="word", padx=12, pady=10)
+        text.pack(fill="both", expand=True)
+        text.insert("1.0", self._content())
+        text.configure(state="disabled")
+
+    def _content(self) -> str:
+        return f"""一、这个窗口是干什么的
+
+把「控制插件」和「编写说明书」从命令行搬到界面上，一共 4 个功能页：
+
+  应用控制   看已装插件、看每个软件有哪些可执行能力，直接在界面里执行
+  说明书编辑 用表单改某个能力的标题/用途/关键词/参数/步骤，不必手改 JSON
+  待审审批   AI 扫描或优化出来的能力先落在这里，勾选核准后才允许执行
+  AI 协作    配多个 API，填一份输入，让它们并行各做各的
+
+二、推荐流程
+
+  1. 打开目标软件窗口
+  2. 应用控制页 -> 选中插件 -> 点「扫描界面」，控件清单进入待审
+  3. 待审审批页 -> 双击「核准」列勾选 -> 点「核准勾选」
+  4. 回应用控制页 -> 选中能力 -> 填参数 -> 执行
+  5. 说明写得不准确时，用说明书编辑页改「保存为待审」，再审一次
+
+三、状态的硬规则
+
+  draft     扫描自动生成，不允许执行
+  pending   AI 优化后待审，不允许执行
+  approved  人工核准通过，可执行
+  rejected  被驳回，不允许执行
+
+执行只认 approved，这是防止 AI 乱点界面的闸门。
+
+四、AI 协作怎么配
+
+  每个服务商 = 名称 + 厂商 + Base URL + 模型 + API Key + 一句任务说明。
+  厂商预设：Gemini（资料搜集）、Claude（分析）、OpenAI（文档）、DeepSeek（总结）。
+  填好共同输入后，选中多个服务商点「并行执行选中」，谁先回来谁先显示。
+
+  密钥只写到本地 personalAi/data/ai_providers.json，该文件已被 .gitignore 忽略。
+
+五、命令行入口（功能等价）
+
+  python personalAi/main.py --gui      启动本窗口
+  python personalAi/main.py            原来的命令行模式
+
+{self.app.hub.HELP}
+"""
+
+
+def _show_text_window(parent, title: str, content: str):
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.geometry("820x620")
+    text = tk.Text(win, font=MONO_FONT, wrap="word", padx=10, pady=8)
+    text.pack(fill="both", expand=True)
+    text.insert("1.0", content)
+    text.configure(state="disabled")
+    ttk.Button(win, text="关闭", command=win.destroy).pack(pady=6)
+
+
+def launch():
+    app = PersonalAIGui()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    launch()
