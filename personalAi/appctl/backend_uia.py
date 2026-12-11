@@ -10,6 +10,7 @@ UIA 底层驱动
 这一层是"后门"的地基：AI 拿到的是控件句柄，不是像素。
 """
 import re
+import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -21,6 +22,18 @@ except Exception as e:  # pragma: no cover
     auto = None
     UIA_OK = False
     UIA_IMPORT_ERROR = str(e)
+
+# UIA 的控件/Pattern 只能在本线程创建和使用；新线程（例如界面的后台执行线程）
+# 必须先初始化 COM，否则会报「尚未调用 CoInitialize」
+_thread_state = threading.local()
+
+
+def ensure_uia_thread() -> None:
+    """确保当前线程初始化过 UIAutomation"""
+    if auto is None or getattr(_thread_state, "ready", False):
+        return
+    auto.InitializeUIAutomationInCurrentThread()
+    _thread_state.ready = True
 
 
 class UIAError(RuntimeError):
@@ -132,6 +145,7 @@ class UIABackend:
 
     def list_windows(self) -> List[Dict[str, Any]]:
         """枚举当前所有可见顶层窗口"""
+        ensure_uia_thread()
         root = auto.GetRootControl()
         windows = []
         for win in _call(lambda: root.GetChildren(), []) or []:
@@ -208,6 +222,7 @@ class UIABackend:
         """按窗口特征查找窗口对象，找不到返回 None"""
         if not spec:
             return None
+        ensure_uia_thread()
         deadline = time.time() + (self.default_timeout if timeout is None else timeout)
         while True:
             win = self._native_window(spec) or self._enumerate_window(spec)
@@ -225,6 +240,7 @@ class UIABackend:
 
     def window_action(self, win, action: str) -> Dict[str, Any]:
         """窗口级动作：activate/minimize/maximize/restore/close"""
+        ensure_uia_thread()
         try:
             if action in ("activate", "focus"):
                 _call(lambda: win.SetActive())
@@ -438,6 +454,7 @@ class UIABackend:
         """执行单个动作"""
         params = params or {}
         action = (action or "").lower()
+        ensure_uia_thread()
 
         if action in ("activate", "focus", "minimize", "maximize", "restore", "close"):
             return self.window_action(win, action)

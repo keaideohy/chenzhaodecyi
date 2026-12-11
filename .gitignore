@@ -25,6 +25,7 @@ env/
 logs/
 temp/
 *.log
+@AutomationLog.txt
 *.db
 *.db-journal
 *.sqlite
