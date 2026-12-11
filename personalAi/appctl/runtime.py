@@ -239,6 +239,7 @@ class AppControlHub:
   /app optimize <app>           AI 补充功能说明 -> 生成待审版本
   /app run <app> <能力> [json]  执行能力（只认已核准）
   /app capabilities <app>       列出某应用可执行能力
+  /app template                 查看说明书/清单模板路径与用法
 系统级: /app run windows_system <能力>  —— 进程/服务/注册表/电源/防火墙/DLL注入
         （系统插件在 plugins/apps/windows_system，危险能力默认 draft，需 approve 解锁）
 说明: 说明书 spec.json 可直接人工编辑；AI 的修改只写 spec.pending.json，
@@ -329,6 +330,7 @@ class AppControlHub:
             "run": self._cmd_run,
             "capabilities": self._cmd_capabilities,
             "caps": self._cmd_capabilities,
+            "template": self._cmd_template,
             "help": lambda *_: {"success": True, "result": self.HELP},
         }
         handler = handlers.get(cmd)
@@ -454,6 +456,15 @@ class AppControlHub:
         for name, cap in caps.items():
             lines.append(f"  {name:<28} {cap.get('title', '')}  — {cap.get('description', '')[:30]}")
         return {"success": True, "result": "\n".join(lines)}
+
+    def _cmd_template(self, *_) -> Dict[str, Any]:
+        tpl = os.path.join(self.registry.apps_dir, "_template")
+        return {"success": True, "result": (
+            f"说明书/清单模板目录: {tpl}\n"
+            f"  应用级插件: app.json + spec.json（7 个动作示例，含复合步骤与快捷键）\n"
+            f"  系统级插件: app.system.json + spec.system.json（含危险动作 confirm 写法）\n"
+            f"新建插件: 复制该目录为 apps/<app_id>/，改 app_id 与 window，"
+            f"再手写能力或 /app probe <app_id> 自动扫描")}
 
     def _cmd_pending(self, app_key: str = "", *_) -> Dict[str, Any]:
         plugins = [self.registry.get(app_key)] if app_key else self.registry.all()

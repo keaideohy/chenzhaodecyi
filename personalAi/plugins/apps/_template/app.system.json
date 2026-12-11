@@ -1,0 +1,17 @@
+{
+  "_readme": [
+    "系统级插件清单模板：复制本文件为 app.json，并把 spec.system.json 复制为 spec.json。",
+    "scope=system 时运行时走 Win32 后端，不需要 window / launch。",
+    "aliases 用于自然语言匹配，例如「锁屏」「系统信息」会按关键词命中能力。"
+  ],
+  "app_id": "system_custom",
+  "name": "自定义系统能力",
+  "aliases": ["系统", "本机"],
+  "exe": "",
+  "scope": "system",
+  "backend": "win32",
+  "window": {},
+  "launch": {},
+  "plugin_version": 1,
+  "notes": "系统级插件模板，能力写在 spec.json 中，动作由 appctl/backend_win32.py 提供。"
+}

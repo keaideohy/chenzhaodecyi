@@ -1,0 +1,110 @@
+{
+  "_readme": [
+    "系统级 AI 控制说明书模板：配合 app.json 里的 scope=system、backend=win32 使用。",
+    "系统能力不定位窗口，steps 的 action 直接对应 Win32 后端动作，不需要 selector。",
+    "可用动作：system_info / clipboard_get / clipboard_set / paste_text / send_keys / volume_set / volume_mute / lock_screen / screenshot / process_list / process_kill / service_control / registry_read / registry_write / shutdown / firewall_rule / start_program / open_uri / open_settings / window_focus / inject_dll / load_driver。",
+    "危险动作（process_kill / service_control / registry_write / shutdown / firewall_rule / inject_dll / load_driver）必须带 confirm 参数，执行时传 confirm=true 才会真正生效。",
+    "能力本身默认 draft，需要 /app approve <app_id> 才解锁执行。",
+    "参数占位写 {{参数名}}，例如 {\"text\": \"{{text}}\"}；没有传的参数会变成空字符串。",
+    "别名和 scope 写在 app.json，不在本文件里生效，这里保留 scope 只为自描述与校验。"
+  ],
+  "app_id": "system_custom",
+  "app_name": "自定义系统能力",
+  "scope": "system",
+  "schema_version": 1,
+  "spec_version": 1,
+  "status": "draft",
+  "updated_at": "2026-12-11 21:00:00",
+  "updated_by": "human",
+  "notes": "系统级模板：复制为 spec.json，按需增删能力，改 app_id 与 app.json 保持一致。",
+  "window": {},
+  "capabilities": {
+    "system_info": {
+      "title": "查看系统信息",
+      "description": "读取系统版本、CPU、内存、磁盘和开机时长，无副作用。",
+      "status": "draft",
+      "keywords": ["系统信息", "硬件信息", "内存占用"],
+      "params": {},
+      "steps": [
+        {
+          "action": "system_info"
+        }
+      ]
+    },
+    "clipboard_set": {
+      "title": "写入剪贴板",
+      "description": "把文字放进剪贴板，之后可粘贴。带参数能力的标准写法。",
+      "status": "draft",
+      "keywords": ["复制到剪贴板"],
+      "params": {
+        "text": {
+          "type": "string",
+          "required": true,
+          "description": "要放入剪贴板的文字"
+        }
+      },
+      "steps": [
+        {
+          "action": "clipboard_set",
+          "params": {
+            "text": "{{text}}"
+          }
+        }
+      ]
+    },
+    "screenshot": {
+      "title": "全屏截图",
+      "description": "截取所有屏幕并保存，返回文件路径。可选参数留空则用默认目录。",
+      "status": "draft",
+      "keywords": ["截图", "截屏"],
+      "params": {
+        "path": {
+          "type": "string",
+          "required": false,
+          "description": "保存路径，留空写 logs/screenshots/"
+        }
+      },
+      "steps": [
+        {
+          "action": "screenshot",
+          "params": {
+            "path": "{{path}}"
+          }
+        }
+      ]
+    },
+    "process_kill": {
+      "title": "结束进程（危险示例）",
+      "description": "危险动作模板：能力默认 draft，执行时 confirm 必须为 true，否则后端直接拒绝并写审计日志。",
+      "status": "draft",
+      "keywords": ["结束进程", "杀掉进程"],
+      "params": {
+        "name": {
+          "type": "string",
+          "required": false,
+          "description": "进程名，如 notepad.exe"
+        },
+        "pid": {
+          "type": "integer",
+          "required": false,
+          "description": "进程 PID，与 name 二选一"
+        },
+        "confirm": {
+          "type": "boolean",
+          "required": true,
+          "description": "危险操作确认，必须为 true"
+        }
+      },
+      "steps": [
+        {
+          "action": "process_kill",
+          "params": {
+            "name": "{{name}}",
+            "pid": "{{pid}}",
+            "confirm": "{{confirm}}"
+          }
+        }
+      ]
+    }
+  }
+}

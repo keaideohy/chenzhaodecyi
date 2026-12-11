@@ -1,6 +1,7 @@
 {
   "app_id": "windows_system",
   "app_name": "Windows 系统",
+  "scope": "system",
   "schema_version": 1,
   "spec_version": 1,
   "status": "approved",

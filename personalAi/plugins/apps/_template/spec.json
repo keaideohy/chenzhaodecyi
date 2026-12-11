@@ -1,27 +1,37 @@
 {
+  "_readme": [
+    "应用级 AI 控制说明书模板。复制本文件为同目录 spec.json，改 app_id / window / capabilities 即可。",
+    "status 三态：draft=未审核不可执行；pending=AI 提交待审；approved=已核准可执行。",
+    "steps 按顺序执行，字符串值里的 {{参数名}} 会被运行参数替换。",
+    "可选动作：click / double_click / right_click / set_value / get_value / get_text / type / hotkey / toggle / select / expand / collapse / focus / exists / wait / close / minimize / maximize / activate。",
+    "selector 字段：automation_id（最稳）、control_type、name、name_regex、class_name、index、path（祖先链，下钻更快）。",
+    "window 里保留一种定位方式即可；同时写多种就必须同时满足。",
+    "复杂逻辑放同目录 driver.py 的 run(capability, params, plugin)，会优先于 steps 执行。"
+  ],
   "app_id": "example",
   "app_name": "示例软件",
   "schema_version": 1,
   "spec_version": 1,
-  "status": "approved",
-  "updated_at": "2026-12-11 19:20:00",
+  "status": "draft",
+  "updated_at": "2026-12-11 21:00:00",
   "updated_by": "human",
-  "notes": "示例说明书。每个能力 = 这个软件里的一个按钮/输入框/菜单项的用法说明。",
+  "notes": "应用级模板：所有能力默认 draft，确认无误后把 status 改成 approved，或走 /app approve。",
   "window": {
-    "title_regex": ".*示例.*"
+    "title_regex": "示例|Example"
   },
   "capabilities": {
     "click_ok": {
       "title": "点击「确定」",
-      "description": "提交当前对话框。说明写清「做什么、什么场景用」，AI 才能挑对能力。",
-      "status": "approved",
-      "keywords": ["确定", "提交", "ok", "保存"],
+      "description": "提交当前对话框。写清「做什么、什么场景用、产生什么结果」，AI 才挑得准。",
+      "status": "draft",
+      "keywords": ["确定", "提交", "ok"],
       "params": {},
       "steps": [
         {
           "action": "click",
           "selector": {
             "control_type": "ButtonControl",
+            "automation_id": "btnOk",
             "name": "确定"
           }
         }
@@ -29,8 +39,8 @@
     },
     "fill_name": {
       "title": "填写名称",
-      "description": "往「名称」输入框里写入文本。参数 text 会被替换进步骤。",
-      "status": "approved",
+      "description": "往「名称」输入框写入文本，会覆盖原内容。",
+      "status": "draft",
       "keywords": ["名称", "名字", "标题"],
       "params": {
         "text": {
@@ -49,6 +59,112 @@
           "params": {
             "value": "{{text}}"
           }
+        }
+      ]
+    },
+    "read_name": {
+      "title": "读取名称",
+      "description": "读出输入框或文档区的当前内容，用于回读确认。",
+      "status": "draft",
+      "keywords": ["读取", "看看内容", "当前值"],
+      "params": {},
+      "steps": [
+        {
+          "action": "get_value",
+          "selector": {
+            "control_type": "EditControl",
+            "name": "名称"
+          }
+        }
+      ]
+    },
+    "save_file": {
+      "title": "保存文件",
+      "description": "复合动作示例：先展开「文件」菜单，等 0.3 秒再点「保存」。菜单项常在新弹窗里，所以分两步。",
+      "status": "draft",
+      "keywords": ["保存", "存盘"],
+      "params": {},
+      "steps": [
+        {
+          "action": "click",
+          "selector": {
+            "control_type": "MenuItemControl",
+            "name": "文件"
+          },
+          "wait_after": 0.3
+        },
+        {
+          "action": "click",
+          "selector": {
+            "control_type": "MenuItemControl",
+            "name": "保存"
+          }
+        }
+      ]
+    },
+    "hotkey_save": {
+      "title": "快捷键保存",
+      "description": "先聚焦编辑区，再发送快捷键；hotkey 的 keys 用 SendKeys 语法，Ctrl 组合写作 {Ctrl}s。",
+      "status": "draft",
+      "keywords": ["快捷键保存", "ctrl s"],
+      "params": {},
+      "steps": [
+        {
+          "action": "focus",
+          "selector": {
+            "control_type": "DocumentControl"
+          }
+        },
+        {
+          "action": "hotkey",
+          "selector": {
+            "control_type": "DocumentControl"
+          },
+          "params": {
+            "keys": "{Ctrl}s"
+          }
+        }
+      ]
+    },
+    "select_option": {
+      "title": "选择下拉项",
+      "description": "展开下拉框后选中某一项；select 走 SelectionItem 模式，不会真的移动鼠标。",
+      "status": "draft",
+      "keywords": ["选择", "下拉", "选项"],
+      "params": {
+        "option": {
+          "type": "string",
+          "required": true,
+          "description": "要选中的选项文字"
+        }
+      },
+      "steps": [
+        {
+          "action": "expand",
+          "selector": {
+            "control_type": "ComboBoxControl",
+            "name": "类型"
+          },
+          "wait_after": 0.2
+        },
+        {
+          "action": "select",
+          "selector": {
+            "control_type": "ListItemControl",
+            "name": "{{option}}"
+          }
+        }
+      ]
+    },
+    "close_window": {
+      "title": "关闭窗口",
+      "description": "不需要 selector 的窗口级动作，走 WindowPattern 关闭。",
+      "status": "draft",
+      "keywords": ["关闭窗口", "关掉"],
+      "params": {},
+      "steps": [
+        {
+          "action": "close"
         }
       ]
     }
