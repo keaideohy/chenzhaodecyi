@@ -232,6 +232,23 @@ class AppRuntime:
             items = self.backend.snapshot(win, only_interactive=params.get("only_interactive", True))
             return {"success": True, "count": len(items), "controls": items}
 
+        if capability == "@launch":
+            # 启动不是窗口动作：已打开就直接切前台，没打开才拉起进程
+            win = self.backend.find_window(plugin.window_rule, timeout=0.6)
+            if win is not None:
+                self.backend.window_action(win, "activate")
+                return {"success": True, "app": plugin.app_id, "action": "activate",
+                        "note": "窗口已打开，已切到前台"}
+            launched = plugin.launch()
+            if not launched.get("success"):
+                result = dict(launched)
+                result["app"] = plugin.app_id
+                return result
+            win = self.backend.find_window(plugin.window_rule, timeout=12)
+            return {"success": win is not None, "app": plugin.app_id, "action": "launch",
+                    "command": launched.get("command"),
+                    "error": "" if win is not None else "进程已启动，但没等到窗口"}
+
         try:
             win = self.get_window(plugin)
         except UIAError as e:
