@@ -103,6 +103,16 @@ class PersonalAIGui(tk.Tk):
 
         self.log("控制台已启动。插件目录: " + self.hub.registry.apps_dir)
         self.tab_apps.refresh(load=True)
+        self.update_pending_badge()
+
+    def update_pending_badge(self):
+        """待审页签显示待审插件数量，避免忘了去核准"""
+        try:
+            count = sum(1 for p in self.hub.registry.all() if p.load_pending())
+        except Exception:
+            count = 0
+        self.notebook.tab(self.tab_pending,
+                          text=f" 待审审批（{count}） " if count else " 待审审批 ")
 
     # ---------- 基础设施 ----------
 
@@ -188,6 +198,7 @@ class PersonalAIGui(tk.Tk):
         self.tab_spec.refresh_plugins()
         self.tab_pending.refresh()
         self.tab_ai.refresh()
+        self.update_pending_badge()
 
     def _on_close(self):
         try:
@@ -374,9 +385,17 @@ class AppsTab(ttk.Frame):
         self.app.log(f"正在扫描 {plugin.app_id} 的界面控件（窗口需已打开）...")
 
         def done(result):
-            self.app.log(pretty(result.get("result") or result.get("error") or result))
+            text = result.get("result") or result.get("error") or pretty(result)
+            self.app.log(text)
+            count = result.get("count")
+            if count is not None and count < 3:
+                self.app.log(
+                    f"提示: 只扫到 {count} 个可交互控件。Electron/自绘界面（微信、钉钉、"
+                    f"VS Code 等）常见这种情况；可写 driver.py、改用系统级后端，"
+                    f"或用「查看说明书」手动补能力。")
             self.refresh(load=True)
             self.app.tab_pending.refresh()
+            self.app.update_pending_badge()
 
         self.app.submit(lambda: self.app.hub.handle(f"probe {plugin.app_id}"), done)
 
@@ -722,8 +741,13 @@ class SpecTab(ttk.Frame):
         self.cap_var.set(name)
         self.cap_combo.configure(values=list(pending["capabilities"].keys()))
         self.app.tab_pending.refresh()
-        self.app.log(f"{plugin.app_id}: 能力「{name}」已写入待审说明书，等待审批")
-        messagebox.showinfo("已提交待审", "已写入 spec.pending.json，去「待审审批」页核准。")
+        self.app.update_pending_badge()
+        self.app.log(f"{plugin.app_id}: 能力「{name}」已写入待审说明书，尚未生效，"
+                     f"请到「待审审批」页核准")
+        messagebox.showinfo(
+            "已提交待审",
+            f"能力「{name}」已写入待审版本，当前还不会生效。\n\n"
+            "请切到「待审审批」页，勾选这次改动后点「核准」；核准前执行会被拒绝。")
 
     def save_direct(self):
         if self.current_plugin is None:
@@ -755,6 +779,7 @@ class SpecTab(ttk.Frame):
         self.cap_combo.configure(values=list(plugin.capabilities(include_unapproved=True).keys()))
         self.app.tab_apps.refresh()
         self.app.tab_pending.refresh()
+        self.app.update_pending_badge()
         self.app.log(f"{plugin.app_id}: 能力「{name}」已写入正式说明书（v{spec.get('spec_version')}）")
 
 
@@ -1035,6 +1060,10 @@ class AITab(ttk.Frame):
         self.run_btn.pack(side="left")
         ttk.Button(run_row, text="全选服务商", command=self._select_all).pack(side="left", padx=6)
 
+        self.key_state = tk.StringVar(value="")
+        ttk.Label(input_card, textvariable=self.key_state, style="Muted.TLabel",
+                  wraplength=430, justify="left").grid(row=2, column=0, sticky="w", pady=(6, 0))
+
         out_card = ttk.LabelFrame(bottom, text="结果", padding=8)
         out_card.grid(row=0, column=1, sticky="nsew")
 
@@ -1072,6 +1101,25 @@ class AITab(ttk.Frame):
                 (p.get("task") or "").replace("\n", " ")[:60]))
         if providers and not self.tree.selection():
             self.tree.selection_set(providers[0]["name"])
+
+        enabled = [p for p in providers if p.get("enabled", True)]
+        ready = [p for p in enabled if has_key(p)]
+        missing = [p.get("name", "") for p in enabled if not has_key(p)]
+        if enabled:
+            text = f"参与执行 {len(enabled)} 个，已配置密钥 {len(ready)} 个"
+            if missing:
+                text += "；缺少密钥: " + "、".join(missing)
+            self.key_state.set(text)
+        else:
+            self.key_state.set("还没有启用任何服务商：填好右侧配置后勾选「参与执行」并保存")
+        if hasattr(self, "run_btn"):
+            self.run_btn.configure(state="normal" if ready and not self.running else "disabled")
+        if not ready and not self.output.get("1.0", "end").strip():
+            self.output.insert(
+                "1.0",
+                "当前没有可用的服务商密钥，无法发起调用。\n"
+                "在右侧填写 API Key 后点「保存配置」，密钥只保存在本机 "
+                "personalAi/data/ai_providers.json，不进版本库。")
 
     def _select_all(self):
         self.tree.selection_set(self.tree.get_children())
