@@ -18,20 +18,20 @@ class OCREngine:
         self.lang = lang
         self.last_results = []
         
-        # 关键：指定Tesseract路径（防止环境变量没生效�?
+        # 关键：指定Tesseract路径（防止环境变量没生效）
         pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
         
         # 验证是否可用
         try:
             version = pytesseract.get_tesseract_version()
-            print(f"�?Tesseract OCR 已加载，版本: {version}")
+            print(f"✅ Tesseract OCR 已加载，版本: {version}")
             self.tesseract_available = True
         except Exception as e:
-            print(f"�?Tesseract OCR 加载失败: {e}")
+            print(f"❌ Tesseract OCR 加载失败: {e}")
             self.tesseract_available = False
         
         if not self.tesseract_available:
-            print("⚠️ Tesseract OCR未安装，将使用备用文字识别方�?)
+            print("⚠️ Tesseract OCR未安装，将使用备用文字识别方案")
     
     def _check_tesseract(self) -> bool:
         """检查Tesseract是否可用"""
@@ -66,7 +66,7 @@ class OCREngine:
     def _recognize_with_tesseract(self, image: Image.Image, region: Optional[Tuple] = None) -> List[Dict]:
         """使用Tesseract识别"""
         try:
-            # 转换为OpenCV格式进行预处�?
+            # 转换为OpenCV格式进行预处理
             img_cv = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
             
             # 预处理：灰度化、二值化
@@ -86,7 +86,7 @@ class OCREngine:
                 if text and conf > 60:  # 过滤低置信度
                     x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
                     
-                    # 如果指定了区域，需要将坐标转换为原图坐�?
+                    # 如果指定了区域，需要将坐标转换为原图坐标
                     if region:
                         x += region[0]
                         y += region[1]
@@ -106,14 +106,14 @@ class OCREngine:
             return []
     
     def _recognize_with_fallback(self, image: Image.Image, region: Optional[Tuple] = None) -> List[Dict]:
-        """备用识别方案（当Tesseract不可用时�?""
+        """备用识别方案（当Tesseract不可用时）"""
         print("⚠️ 使用备用文字识别（仅检测区域）")
         
         try:
-            # 导入简单的文字区域检�?
+            # 导入简单的文字区域检测
             from vision.simple_ocr import detect_text_regions
             
-            # 检测文字区�?
+            # 检测文字区域
             regions = detect_text_regions(image)
             
             # 将区域转换为 OCR 结果格式
@@ -121,7 +121,7 @@ class OCREngine:
             for r in regions:
                 results.append({
                     "text": "",  # 备用方案无法识别具体文字
-                    "confidence": 0.5,  # 默认置信�?
+                    "confidence": 0.5,  # 默认置信度
                     "bbox": r["bbox"],
                     "center": r["center"]
                 })
@@ -134,7 +134,7 @@ class OCREngine:
     def find_text(self, target: str, image: Image.Image, 
                  region: Optional[Tuple] = None) -> Optional[Dict]:
         """
-        查找特定文字的位�?
+        查找特定文字的位置
         """
         results = self.recognize_text(image, region)
         
@@ -160,13 +160,13 @@ class OCREngine:
     
     def get_text_under_mouse(self, image: Image.Image, mouse_x: int, mouse_y: int) -> Optional[str]:
         """
-        获取鼠标位置的文�?
+        获取鼠标位置的文字
         """
-        # 取鼠标周�?00x100区域
+        # 取鼠标周围100x100区域
         region = (mouse_x-50, mouse_y-50, mouse_x+50, mouse_y+50)
         results = self.recognize_text(image, region)
         
-        # 找到包含鼠标位置的文�?
+        # 找到包含鼠标位置的文字
         for r in results:
             x1, y1, x2, y2 = r['bbox']
             if x1 <= mouse_x <= x2 and y1 <= mouse_y <= y2:
@@ -176,7 +176,7 @@ class OCREngine:
     
     def get_all_text(self, image: Image.Image) -> str:
         """
-        获取图像中的所有文字，作为文本�?
+        获取图像中的所有文字，作为文本
         """
         if self.tesseract_available:
             try:
@@ -190,7 +190,7 @@ class OCREngine:
         """
         专门识别菜单中的文字
         """
-        # 菜单通常在顶�?
+        # 菜单通常在顶部
         width, height = image.size
         menu_region = (0, 0, width, min(50, height))
         
@@ -199,7 +199,7 @@ class OCREngine:
         # 过滤菜单
         menus = []
         for r in results:
-            # 菜单通常是简短的单词或短�?
+            # 菜单通常是简短的单词或短语
             if len(r['text']) < 20 and not r['text'].isspace():
                 menus.append(r)
         
@@ -221,7 +221,7 @@ class OCREngine:
     
     def preprocess_for_ocr(self, image: Image.Image) -> Image.Image:
         """
-        图像预处理以提高OCR准确�?
+        图像预处理以提高OCR准确率
         """
         img_cv = cv2.cvtColor(np.array(image), cv2.COLOR_RGB2BGR)
         
@@ -243,7 +243,7 @@ class OCREngine:
             image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
             image = Image.fromarray(image)
         
-        # 获取详细数据，包含位置信�?
+        # 获取详细数据，包含位置信息
         data = pytesseract.image_to_data(
             image,
             lang=self.lang,
@@ -255,7 +255,7 @@ class OCREngine:
         for i in range(len(data['text'])):
             text = data['text'][i].strip()
             conf = int(data['conf'][i])
-            if text and conf > 60:  # 只取置信度高�?
+            if text and conf > 60:  # 只取置信度高的
                 x, y, w, h = data['left'][i], data['top'][i], data['width'][i], data['height'][i]
                 results.append({
                     'text': text,

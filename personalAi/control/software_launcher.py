@@ -4,11 +4,11 @@ import os
 import glob
 from typing import Optional, List
 import platform
-import winreg  # Windows注册表操�?
+import winreg  # Windows注册表操作
 
 class SoftwareLauncher:
     """
-    软件启动�?- 查找并启动各种软�?
+    软件启动器 - 查找并启动各种软件
     """
     
     def __init__(self):
@@ -123,13 +123,13 @@ class SoftwareLauncher:
                 if matches:
                     return matches[0]
         
-        # 2. 在注册表中查找（Windows�?
+        # 2. 在注册表中查找（Windows）
         if self.system == "Windows":
             reg_path = self._find_in_registry(name_lower)
             if reg_path:
                 return reg_path
         
-        # 3. 在PATH环境变量中查�?
+        # 3. 在PATH环境变量中查找
         try:
             if self.system == "Windows":
                 result = subprocess.run(
@@ -147,7 +147,7 @@ class SoftwareLauncher:
         except:
             pass
         
-        # 4. 全局搜索（Windows�?
+        # 4. 全局搜索（Windows）
         if self.system == "Windows":
             try:
                 print(f"🔍 全局搜索软件: {name}")
@@ -173,7 +173,7 @@ class SoftwareLauncher:
                             for file in files:
                                 if file.lower() == f"{name}.exe" or file.lower() == f"{name}.lnk":
                                     full_path = os.path.join(root, file)
-                                    print(f"�?全局搜索找到: {full_path}")
+                                    print(f"✅ 全局搜索找到: {full_path}")
                                     return full_path
             except Exception as e:
                 print(f"⚠️ 全局搜索失败: {e}")
@@ -181,7 +181,7 @@ class SoftwareLauncher:
         return None
     
     def launch(self, name: str, file_path: Optional[str] = None) -> bool:
-        """启动软件 - 智能识别软件�?""
+        """启动软件 - 智能识别软件名"""
         
         # 软件名映射表
         software_map = {
@@ -189,11 +189,11 @@ class SoftwareLauncher:
             'excel': ['excel', 'Microsoft Excel', '表格'],
             'ppt': ['powerpnt', 'ppt', 'PowerPoint', '演示文稿'],
             'wps': ['wps', 'WPS Office'],
-            'chrome': ['chrome', 'Chrome', '谷歌浏览�?],
+            'chrome': ['chrome', 'Chrome', '谷歌浏览器'],
             'firefox': ['firefox', 'Firefox', '火狐'],
-            'edge': ['edge', 'Edge', '微软浏览�?, 'Microsoft Edge'],
-            'notepad': ['notepad', '记事�?],
-            'calc': ['calc', '计算�?],
+            'edge': ['edge', 'Edge', '微软浏览器', 'Microsoft Edge'],
+            'notepad': ['notepad', '记事本'],
+            'calc': ['calc', '计算器'],
             'douyin': ['douyin', '抖音', 'Douyin'],
         }
         
@@ -201,30 +201,30 @@ class SoftwareLauncher:
         clean_name = name.lower().strip()
         
         # 移除常见的干扰词
-        remove_words = ['打开', '启动', '运行', '�?, '然后', '并且', '同时', '�?]
+        remove_words = ['打开', '启动', '运行', '然后', '并且', '同时']
         for word in remove_words:
             clean_name = clean_name.replace(word, '')
         
-        # 查找匹配的软�?
+        # 查找匹配的软件
         for real_software, aliases in software_map.items():
             if any(alias in clean_name or clean_name in alias for alias in aliases):
                 path = self.find_software(real_software)
                 if path:
                     return self._launch_path(path, file_path)
         
-        # 如果没找到映射，直接查找原名�?
+        # 如果没找到映射，直接查找原名称
         path = self.find_software(clean_name)
         if path:
             return self._launch_path(path, file_path)
         
-        print(f"�?找不到软�? {name}")
+        print(f"❌ 找不到软件: {name}")
         print(f"  尝试手动查找:")
         print("  - WPS: C:/Program Files/WPS Office/")
         print("  - Word: C:/Program Files/Microsoft Office/")
         return False
     
     def _launch_path(self, path: str, file_path: Optional[str] = None) -> bool:
-        """启动指定路径的软�?""
+        """启动指定路径的软件"""
         try:
             if self.system == "Windows":
                 if file_path:
@@ -244,11 +244,11 @@ class SoftwareLauncher:
                 else:
                     subprocess.Popen(["open", "-a", path])
             
-            print(f"�?已启�? {path}")
+            print(f"✅ 已启动: {path}")
             return True
             
         except Exception as e:
-            print(f"�?启动失败: {e}")
+            print(f"❌ 启动失败: {e}")
             return False
     
     def launch_with_file(self, name: str, file_path: str) -> bool:
@@ -259,7 +259,7 @@ class SoftwareLauncher:
         """获取已安装的软件列表"""
         installed = []
         
-        # 从开始菜单目录查找（Windows�?
+        # 从开始菜单目录查找（Windows）
         if self.system == "Windows":
             start_menu = os.path.expanduser(r"~\AppData\Roaming\Microsoft\Windows\Start Menu\Programs")
             if os.path.exists(start_menu):
