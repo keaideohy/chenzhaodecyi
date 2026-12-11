@@ -40,6 +40,11 @@ COLOR_MUTED = "#6b7280"
 COLOR_BG = "#f5f6f8"
 COLOR_CARD = "#ffffff"
 
+# UIA 后端支持的控件动作（步骤里 action 的取值）
+UIA_ACTIONS = ("click", "double_click", "right_click", "set_value", "get_value",
+               "get_text", "toggle", "select", "expand", "collapse", "focus",
+               "hotkey", "describe")
+
 
 def pretty(value) -> str:
     """把任意结果渲染成易读文本"""
@@ -221,9 +226,16 @@ class AppsTab(ttk.Frame):
 
         btns = ttk.Frame(left)
         btns.pack(fill="x", pady=(8, 0))
-        ttk.Button(btns, text="刷新", command=lambda: self.refresh(load=True)).pack(side="left")
-        ttk.Button(btns, text="扫描界面", command=self.probe_selected).pack(side="left", padx=6)
-        ttk.Button(btns, text="查看说明书", command=self.show_spec).pack(side="left")
+        row1 = ttk.Frame(btns)
+        row1.pack(fill="x")
+        ttk.Button(row1, text="刷新", command=lambda: self.refresh(load=True)).pack(side="left")
+        self.launch_btn = ttk.Button(row1, text="启动应用", style="Accent.TButton",
+                                     command=self.launch_selected)
+        self.launch_btn.pack(side="left", padx=6)
+        row2 = ttk.Frame(btns)
+        row2.pack(fill="x", pady=(4, 0))
+        ttk.Button(row2, text="扫描界面", command=self.probe_selected).pack(side="left")
+        ttk.Button(row2, text="查看说明书", command=self.show_spec).pack(side="left", padx=6)
 
         # ---- 右：能力 + 执行 ----
         right = ttk.Frame(pane)
@@ -320,6 +332,40 @@ class AppsTab(ttk.Frame):
 
     # ---------- 操作 ----------
 
+    def launch_selected(self):
+        """快捷启动：拉起当前插件的软件窗口，已打开则切到前台"""
+        plugin = self._selected_plugin()
+        if plugin is None:
+            messagebox.showinfo("提示", "先在左侧选择一个插件")
+            return
+        if (plugin.manifest.get("scope") or "app") != "app":
+            messagebox.showinfo("提示", f"{plugin.app_id} 是系统级/设备级插件，没有窗口可启动")
+            return
+
+        self.launch_btn.configure(state="disabled")
+        self.result_box.delete("1.0", "end")
+        self.result_box.insert("1.0", f"正在启动 {plugin.name} ...")
+        self.app.log(f"启动应用: {plugin.app_id}")
+
+        def done(result):
+            self.launch_btn.configure(state="normal")
+            self.result_box.delete("1.0", "end")
+            self.result_box.insert("1.0", pretty(result))
+            if result.get("success"):
+                self.app.log(f"{plugin.app_id}: {result.get('note') or '已启动'}")
+            else:
+                self.app.log(f"{plugin.app_id} 启动失败: {result.get('error')}")
+
+        def failed(err):
+            self.launch_btn.configure(state="normal")
+            self.result_box.delete("1.0", "end")
+            self.result_box.insert("1.0", f"启动异常: {err}")
+            self.app.log(f"启动异常: {err}")
+
+        self.app.submit(
+            lambda: self.app.hub.runtime.execute(plugin.app_id, "@launch"),
+            done, failed)
+
     def probe_selected(self):
         plugin = self._selected_plugin()
         if plugin is None:
@@ -388,6 +434,7 @@ class SpecTab(ttk.Frame):
         self.plugin_labels = {}
         self.current_plugin = None
         self.original_name = ""
+        self.steps: list = []
 
         head = ttk.Frame(self)
         head.pack(fill="x")
@@ -437,10 +484,29 @@ class SpecTab(ttk.Frame):
         self.params_box = tk.Text(lower, height=9, font=MONO_FONT, wrap="none")
         self.params_box.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
 
-        ttk.Label(lower, text="步骤（JSON 数组：action / selector / params / wait_after）").grid(
-            row=0, column=1, sticky="w")
-        self.steps_box = tk.Text(lower, height=9, font=MONO_FONT, wrap="none")
-        self.steps_box.grid(row=1, column=1, sticky="nsew")
+        ttk.Label(lower, text="步骤（按顺序执行，双击编辑）").grid(row=0, column=1, sticky="w")
+
+        step_box = ttk.Frame(lower)
+        step_box.grid(row=1, column=1, sticky="nsew")
+        step_cols = ("no", "action", "selector", "extra")
+        self.step_tree = ttk.Treeview(step_box, columns=step_cols, show="headings", height=9)
+        for col, text, width in (("no", "#", 36), ("action", "动作", 110),
+                                 ("selector", "控件选择器", 300), ("extra", "附加", 130)):
+            self.step_tree.heading(col, text=text)
+            self.step_tree.column(col, width=width, anchor="w")
+        self.step_tree.pack(fill="both", expand=True)
+        self.step_tree.bind("<Double-1>", lambda _e: self.edit_step())
+
+        step_btns = ttk.Frame(step_box)
+        step_btns.pack(fill="x", pady=(4, 0))
+        ttk.Button(step_btns, text="添加", command=self.add_step).pack(side="left")
+        ttk.Button(step_btns, text="编辑", command=self.edit_step).pack(side="left", padx=4)
+        ttk.Button(step_btns, text="删除", command=self.del_step).pack(side="left")
+        ttk.Button(step_btns, text="上移", command=lambda: self.move_step(-1)).pack(
+            side="left", padx=4)
+        ttk.Button(step_btns, text="下移", command=lambda: self.move_step(1)).pack(side="left")
+        ttk.Button(step_btns, text="JSON 批量", command=self.edit_steps_json).pack(side="right")
+
         lower.rowconfigure(1, weight=1)
 
         actions = ttk.Frame(self)
@@ -490,10 +556,11 @@ class SpecTab(ttk.Frame):
         for entry in (self.name_entry, self.title_entry, self.keywords_entry):
             entry.delete(0, "end")
         self.status_var.set("draft")
-        for box in (self.desc_box, self.params_box, self.steps_box):
+        for box in (self.desc_box, self.params_box):
             box.delete("1.0", "end")
         self.params_box.insert("1.0", "{}")
-        self.steps_box.insert("1.0", "[]")
+        self.steps = []
+        self._render_steps()
 
     def load_capability(self):
         if self.current_plugin is None:
@@ -515,13 +582,84 @@ class SpecTab(ttk.Frame):
         self.desc_box.insert("1.0", cap.get("description", ""))
         self.params_box.delete("1.0", "end")
         self.params_box.insert("1.0", pretty(cap.get("params") or {}))
-        self.steps_box.delete("1.0", "end")
-        self.steps_box.insert("1.0", pretty(cap.get("steps") or []))
+        self.steps = json.loads(json.dumps(cap.get("steps") or []))
+        self._render_steps()
         self.app.log(f"已载入 {name}（状态 {cap.get('status') or 'draft'}）")
 
     def new_capability(self):
         self.clear_form()
         self.app.log("新建能力：填写能力名、用途和步骤后保存")
+
+    # ---------- 步骤编辑 ----------
+
+    def _render_steps(self, select: int = -1):
+        self.step_tree.delete(*self.step_tree.get_children())
+        for i, step in enumerate(self.steps):
+            selector = step.get("selector") or {}
+            sel_text = ", ".join(
+                f"{k}={v}" for k, v in selector.items()
+                if not isinstance(v, (dict, list)))
+            extra = []
+            if step.get("params"):
+                extra.append("有参数")
+            if step.get("wait_after"):
+                extra.append(f"等待 {step['wait_after']}s")
+            iid = self.step_tree.insert("", "end", values=(
+                i + 1, step.get("action", ""), sel_text[:70], " · ".join(extra)))
+            if i == select:
+                self.step_tree.selection_set(iid)
+                self.step_tree.see(iid)
+
+    def _selected_step(self) -> int:
+        sel = self.step_tree.selection()
+        if not sel:
+            return -1
+        return self.step_tree.index(sel[0])
+
+    def add_step(self):
+        def applied(step):
+            self.steps.append(step)
+            self._render_steps(len(self.steps) - 1)
+            self.app.log(f"已添加步骤: {step.get('action')}")
+
+        StepDialog(self, None, applied)
+
+    def edit_step(self):
+        index = self._selected_step()
+        if index < 0:
+            messagebox.showinfo("提示", "先选中一个步骤")
+            return
+
+        def applied(step):
+            self.steps[index] = step
+            self._render_steps(index)
+
+        StepDialog(self, self.steps[index], applied)
+
+    def del_step(self):
+        index = self._selected_step()
+        if index < 0:
+            return
+        step = self.steps.pop(index)
+        self._render_steps(min(index, len(self.steps) - 1))
+        self.app.log(f"已删除步骤: {step.get('action')}")
+
+    def move_step(self, offset: int):
+        index = self._selected_step()
+        target = index + offset
+        if index < 0 or not (0 <= target < len(self.steps)):
+            return
+        self.steps[index], self.steps[target] = self.steps[target], self.steps[index]
+        self._render_steps(target)
+
+    def edit_steps_json(self):
+        def applied(steps):
+            self.steps = steps
+            self._render_steps()
+            self.app.log(f"步骤已更新，共 {len(steps)} 步")
+
+        _StepsJsonDialog(self, self.steps, applied)
+
 
     def show_whole(self):
         if self.current_plugin is None:
@@ -536,11 +674,14 @@ class SpecTab(ttk.Frame):
         if not name:
             raise ValueError("能力名不能为空")
         params = json_or_empty(self.params_box.get("1.0", "end"), "参数定义")
-        steps = json_or_empty(self.steps_box.get("1.0", "end"), "步骤")
+        steps = json.loads(json.dumps(self.steps))
         if not isinstance(params, dict):
             raise ValueError("参数定义必须是 JSON 对象")
-        if not isinstance(steps, list) or not steps:
-            raise ValueError("步骤必须是非空 JSON 数组")
+        if not steps:
+            raise ValueError("至少需要一个步骤，点下方「添加」")
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict) or not step.get("action"):
+                raise ValueError(f"第 {i + 1} 步缺少 action")
         keywords = [k.strip() for k in
                     self.keywords_entry.get().replace("，", ",").split(",") if k.strip()]
         return name, {
@@ -1073,6 +1214,129 @@ class AITab(ttk.Frame):
         self.app.log(f"并行执行完成: 成功 {ok}/{len(store)}")
 
 
+class StepDialog(tk.Toplevel):
+    """单个步骤编辑：动作 + 控件选择器 + 参数 + 等待"""
+
+    def __init__(self, master, step, on_ok):
+        super().__init__(master)
+        self.on_ok = on_ok
+        step = step or {}
+        self.title("编辑步骤" if step else "添加步骤")
+        self.geometry("600x500")
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+
+        frame = ttk.Frame(self, padding=10)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(1, weight=1)
+        frame.rowconfigure(3, weight=1)
+        frame.rowconfigure(5, weight=1)
+
+        ttk.Label(frame, text="动作").grid(row=0, column=0, sticky="e", padx=(0, 8), pady=4)
+        self.action_var = tk.StringVar(value=step.get("action", "click"))
+        ttk.Combobox(frame, textvariable=self.action_var, values=UIA_ACTIONS).grid(
+            row=0, column=1, columnspan=2, sticky="ew", pady=4)
+
+        ttk.Label(frame, text="wait_after").grid(row=1, column=0, sticky="e", padx=(0, 8))
+        self.wait_var = tk.StringVar(value=str(step.get("wait_after") or ""))
+        ttk.Entry(frame, textvariable=self.wait_var, width=10).grid(
+            row=1, column=1, sticky="w", pady=4)
+        ttk.Label(frame, text="秒，可选", style="TLabel").grid(
+            row=1, column=2, sticky="w", padx=(6, 0))
+
+        ttk.Label(frame, text="控件选择器（JSON）").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        self.selector_box = tk.Text(frame, height=5, font=MONO_FONT, wrap="none")
+        self.selector_box.grid(row=3, column=0, columnspan=3, sticky="nsew")
+        self.selector_box.insert("1.0", pretty(
+            step.get("selector") or {"control_type": "ButtonControl", "name": ""}))
+
+        ttk.Label(frame, text="步内参数（JSON，可用 {{参数名}} 占位）").grid(
+            row=4, column=0, columnspan=3, sticky="w", pady=(8, 2))
+        self.params_box = tk.Text(frame, height=4, font=MONO_FONT, wrap="none")
+        self.params_box.grid(row=5, column=0, columnspan=3, sticky="nsew")
+        self.params_box.insert("1.0", pretty(step.get("params") or {}))
+
+        btns = ttk.Frame(frame)
+        btns.grid(row=6, column=0, columnspan=3, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="取消", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="确定", style="Accent.TButton",
+                   command=self._ok).pack(side="right", padx=8)
+
+    def _ok(self):
+        action = self.action_var.get().strip()
+        if not action:
+            messagebox.showerror("校验失败", "action 不能为空", parent=self)
+            return
+        try:
+            selector = json_or_empty(self.selector_box.get("1.0", "end"), "选择器")
+            params = json_or_empty(self.params_box.get("1.0", "end"), "参数")
+        except ValueError as e:
+            messagebox.showerror("JSON 错误", str(e), parent=self)
+            return
+        if not isinstance(selector, dict) or not isinstance(params, dict):
+            messagebox.showerror("JSON 错误", "选择器和步内参数都必须是 JSON 对象", parent=self)
+            return
+        step: dict = {"action": action}
+        if selector:
+            step["selector"] = selector
+        if params:
+            step["params"] = params
+        wait = self.wait_var.get().strip()
+        if wait:
+            try:
+                step["wait_after"] = float(wait)
+            except ValueError:
+                messagebox.showerror("校验失败", "wait_after 必须是数字", parent=self)
+                return
+        self.on_ok(step)
+        self.destroy()
+
+
+class _StepsJsonDialog(tk.Toplevel):
+    """整段步骤的 JSON 编辑（批量粘贴/核对用）"""
+
+    def __init__(self, master, steps, on_ok):
+        super().__init__(master)
+        self.on_ok = on_ok
+        self.title("步骤 JSON")
+        self.geometry("620x520")
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+
+        frame = ttk.Frame(self, padding=10)
+        frame.pack(fill="both", expand=True)
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        ttk.Label(frame, text="直接编辑步骤数组，确定后回填到表格").grid(
+            row=0, column=0, sticky="w", pady=(0, 6))
+        self.box = tk.Text(frame, font=MONO_FONT, wrap="none")
+        self.box.grid(row=1, column=0, sticky="nsew")
+        self.box.insert("1.0", pretty(steps))
+
+        btns = ttk.Frame(frame)
+        btns.grid(row=2, column=0, sticky="e", pady=(10, 0))
+        ttk.Button(btns, text="取消", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text="确定", style="Accent.TButton",
+                   command=self._ok).pack(side="right", padx=8)
+
+    def _ok(self):
+        try:
+            steps = json.loads(self.box.get("1.0", "end") or "[]")
+        except json.JSONDecodeError as e:
+            messagebox.showerror("JSON 错误", str(e), parent=self)
+            return
+        if not isinstance(steps, list):
+            messagebox.showerror("JSON 错误", "步骤必须是 JSON 数组", parent=self)
+            return
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict) or not step.get("action"):
+                messagebox.showerror("校验失败", f"第 {i + 1} 步缺少 action", parent=self)
+                return
+        self.on_ok(steps)
+        self.destroy()
+
+
 class HelpTab(ttk.Frame):
     """使用说明"""
 
@@ -1101,6 +1365,9 @@ class HelpTab(ttk.Frame):
   3. 待审审批页 -> 双击「核准」列勾选 -> 点「核准勾选」
   4. 回应用控制页 -> 选中能力 -> 填参数 -> 执行
   5. 说明写得不准确时，用说明书编辑页改「保存为待审」，再审一次
+
+  说明书编辑页的步骤是表格：可添加/删除/上移下移，双击某步编辑动作和控件选择器，
+  「JSON 批量」用于整段粘贴或核对。执行时按表格顺序逐步跑，遇到失败即停。
 
 三、状态的硬规则
 
