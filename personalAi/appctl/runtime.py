@@ -257,7 +257,7 @@ class AppRuntime:
             return {"success": False, "error": f"{plugin.app_id} 窗口未打开"}
 
         action = capability.lstrip("@")
-        result = self.backend.window_action(win, action)
+        result = self.backend.window_action(win, action, params)
         result["app"] = plugin.app_id
         return result
 
@@ -483,7 +483,9 @@ class AppControlHub:
         pending["app_name"] = plugin.name
         pending["mode"] = "incremental"
         plugin.save_pending(pending)
-        return {"success": True, "result": (
+        return {"success": True, "count": len(new_caps),
+                "pending_total": len(pending["capabilities"]),
+                "result": (
             f"{plugin.app_id}: 扫描到 {len(new_caps)} 个控件，待审能力合计 "
             f"{len(pending['capabilities'])} 个\n审批: /app approve {plugin.app_id}")}
 

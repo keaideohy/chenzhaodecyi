@@ -238,8 +238,13 @@ class UIABackend:
             raise UIAError(f"窗口未找到: {spec}")
         return win
 
-    def window_action(self, win, action: str) -> Dict[str, Any]:
-        """窗口级动作：activate/minimize/maximize/restore/close"""
+    def window_action(self, win, action: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """窗口级动作：activate/minimize/maximize/restore/close
+
+        close 时有未保存内容会弹保存对话框，默认自动选「不保存」；
+        传 params={"keep_prompt": True} 可保留对话框交给人工处理。
+        """
+        params = params or {}
         ensure_uia_thread()
         try:
             if action in ("activate", "focus"):
@@ -252,13 +257,113 @@ class UIABackend:
             elif action == "restore":
                 _call(lambda: win.GetWindowPattern().SetWindowVisualState(auto.WindowVisualState.Normal))
             elif action == "close":
+                pid = _call(lambda: win.ProcessId, 0)
+                hwnd = _call(lambda: win.NativeWindowHandle, 0)
+                name = self.describe(win).get("name", "")
                 _call(lambda: win.GetWindowPattern().Close())
+                method = "window_pattern"
+                # WinUI 应用（新版记事本等）对 WindowPattern.Close 无反应，退回 WM_CLOSE
+                if hwnd and self._window_alive(hwnd, 0.4):
+                    method = self._post_close(hwnd)
+                dismissed = ""
+                if not params.get("keep_prompt"):
+                    dismissed = self._dismiss_save_prompt(pid)
+                time.sleep(0.15)
+                result = {"success": True, "action": action, "window": name,
+                          "method": method}
+                if dismissed:
+                    result["dismissed_prompt"] = dismissed
+                    result["note"] = f"有未保存内容，已自动选择「{dismissed}」"
+                return result
             else:
                 return {"success": False, "error": f"未知窗口动作: {action}"}
             time.sleep(0.15)
             return {"success": True, "action": action, "window": self.describe(win)["name"]}
         except Exception as e:
             return {"success": False, "error": str(e)}
+
+    # ---------- 保存提示处理 ----------
+
+    @staticmethod
+    def _window_alive(hwnd: int, timeout: float = 0.4) -> bool:
+        """等一下再判断窗口句柄是否还存在"""
+        try:
+            import win32gui
+        except Exception:
+            time.sleep(timeout)
+            return False
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            if not win32gui.IsWindow(hwnd):
+                return False
+            time.sleep(0.1)
+        return win32gui.IsWindow(hwnd)
+
+    @staticmethod
+    def _post_close(hwnd: int) -> str:
+        """给窗口发 WM_CLOSE（WinUI 应用只认这个）"""
+        try:
+            import win32con
+            import win32gui
+            win32gui.PostMessage(hwnd, win32con.WM_CLOSE, 0, 0)
+            time.sleep(0.4)
+            return "wm_close"
+        except Exception:
+            return "failed"
+
+    @staticmethod
+    def _is_no_save_button(name: str) -> bool:
+        text = normalize(name).lower()
+        if not text:
+            return False
+        if "不保存" in text or "不儲存" in text or "don't save" in text or "dont save" in text:
+            return True
+        return text in ("否", "no", "&no")
+
+    def _dismiss_save_prompt(self, pid: int, timeout: float = 2.5) -> str:
+        """关闭窗口后若出现「是否保存」对话框，自动点「不保存」
+
+        返回被点击的按钮名；没有弹框则返回空字符串。
+        """
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.2)
+            dialog = self._find_save_dialog(pid)
+            if dialog is None:
+                continue
+            for btn in self._descendant_buttons(dialog):
+                name = _call(lambda b=btn: b.Name, "")
+                if self._is_no_save_button(name):
+                    _call(lambda b=btn: b.GetInvokePattern().Invoke())
+                    time.sleep(0.3)
+                    return name
+        return ""
+
+    def _find_save_dialog(self, pid: int):
+        """在同进程的顶层窗口里找带「不保存」按钮的对话框"""
+        for win in self._children(auto.GetRootControl()):
+            try:
+                if not _call(lambda: win.ControlTypeName, "").endswith("WindowControl"):
+                    continue
+                if pid and _call(lambda: win.ProcessId, 0) != pid:
+                    continue
+            except Exception:
+                continue
+            for btn in self._descendant_buttons(win):
+                if self._is_no_save_button(_call(lambda b=btn: b.Name, "")):
+                    return win
+        return None
+
+    def _descendant_buttons(self, control) -> List[Any]:
+        buttons: List[Any] = []
+        stack = [control]
+        while stack:
+            node = stack.pop()
+            for child in self._children(node):
+                if _call(lambda c=child: c.ControlTypeName, "") == "ButtonControl":
+                    buttons.append(child)
+                stack.append(child)
+        return buttons
 
     # ================= 控件定位 =================
 
