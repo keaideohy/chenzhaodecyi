@@ -1,0 +1,36 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+
+# ===== 虚拟环境 =====
+.venv/
+venv/
+env/
+
+# ===== IDE / 编辑器 =====
+.vs/
+.idea/
+*.sln
+*.pyproj
+
+# ===== 密钥与本地配置（绝不入库）=====
+.env
+*.env
+.env.*
+
+# ===== 运行产物 =====
+logs/
+temp/
+*.log
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+desktop_screenshot.png
+screenshots/
+
+# ===== 归档目录（临时脚本 / 损坏目录备份，仅本地保留）=====
+_archive/

@@ -1,0 +1,15 @@
+{
+  "zhaochen1": {
+    "name": "zhaochen1",
+    "type": "deepseek",
+    "api_key": "sk-c8f44286ad6d42fe8be6864b486f7117",
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-chat",
+    "priority": 1,
+    "status": "active",
+    "total_calls": 0,
+    "success_calls": 0,
+    "error_count": 0,
+    "last_used": 0.0
+  }
+}

@@ -1,0 +1,78 @@
+# config.yaml - PersonalAI 配置文件
+
+# AI 配置
+ai:
+  name: "PersonalAI"
+  version: "1.0.0"
+  user_id: "default"
+  learning_mode: true
+  auto_save: true
+
+# API 配置
+api:
+  default_provider: "deepseek"
+  timeout: 30
+  retry_count: 2
+  strategy: "balanced"  # balanced, cost_optimized, performance
+  max_tokens: 2000
+  temperature: 0.1
+
+# 路径配置
+paths:
+  data_dir: "./data"
+  logs_dir: "./logs"
+  temp_dir: "./temp"
+  screenshots_dir: "./temp/screenshots"
+  memory_db: "./data/memory.db"
+  software_kb: "./data/software_kb"
+
+# 视觉识别配置
+vision:
+  ocr_language: "chi_sim+eng"
+  screenshot_quality: 95
+  element_confidence: 0.7
+  enable_ocr: true
+  enable_template_match: true
+  screenshot_delay: 0.5
+
+# 控制模块配置
+control:
+  mouse_speed: 0.5
+  failsafe: true
+  pause_between_actions: 0.1
+  enable_hotkey: true
+  default_wait: 1.0
+
+# 记忆系统配置
+memory:
+  max_short_term: 100
+  auto_compress: true
+  similarity_threshold: 0.7
+  max_results: 10
+
+# 学习模块配置
+learning:
+  video_max_duration: 3600
+  keyframe_count: 10
+  whisper_model: "base"
+  enable_auto_learning: true
+  min_success_rate: 0.8
+
+# 日志配置
+logging:
+  level: "INFO"
+  format: "detailed"
+  save_to_file: true
+  max_file_size: 10485760  # 10MB
+  backup_count: 5
+
+# 功能开关
+features:
+  enable_control: true
+  enable_vision: true
+  enable_learning: true
+  enable_memory: true
+  enable_api: true
+
+
+
