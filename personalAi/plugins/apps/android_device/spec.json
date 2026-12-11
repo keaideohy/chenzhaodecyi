@@ -1,0 +1,296 @@
+{
+  "_readme": [
+    "设备级 AI 控制说明书（Android / adb）。scope=device 时不定位窗口，直接走 adb 后端。",
+    "可用动作：devices / connect / device_info / dump_ui / find_control / tap / long_press / swipe / input_text / adb_keyboard_text / key_event / unlock / screen_off / screenshot / start_app / stop_app / current_app / list_packages / install_apk / uninstall_app / reboot_device / adb_shell。",
+    "定位控件优先用 resource_id 或 content_desc，比 text 稳；text/resource_id/content_desc/class_name 都支持正则。",
+    "input_text 只支持 ASCII；中文请用 adb_keyboard_text（需在手机安装 ADBKeyboard 并设为默认输入法）。",
+    "stop_app / install_apk / uninstall_app / reboot_device / adb_shell 属于危险动作：默认 draft，必须 /app approve 解锁，且执行时传 confirm=true。",
+    "多设备时加 serial 参数，或在环境变量 ANDROID_SERIAL 里指定。"
+  ],
+  "app_id": "android_device",
+  "app_name": "Android 设备",
+  "scope": "device",
+  "schema_version": 1,
+  "spec_version": 1,
+  "status": "approved",
+  "updated_at": "2026-12-11 22:30:00",
+  "updated_by": "human",
+  "notes": "安卓设备说明书。查看类与交互类能力已核准；停应用、装包、卸载、重启、裸 shell 默认 draft，需要 /app approve android_device 解锁。",
+  "window": {},
+  "capabilities": {
+    "devices": {
+      "title": "列出已连接设备",
+      "description": "列出当前 adb 看到的安卓设备/模拟器，含型号与连接状态。回答「手机连上了吗」时用。",
+      "status": "approved",
+      "keywords": ["安卓设备列表", "连了哪些安卓设备", "adb devices", "设备连上了吗"],
+      "params": {},
+      "steps": [{"action": "devices"}]
+    },
+    "device_info": {
+      "title": "查看设备信息",
+      "description": "读取手机的型号、品牌、安卓版本、SDK 版本、序列号和电量。",
+      "status": "approved",
+      "keywords": ["手机型号", "安卓版本", "手机系统版本", "安卓设备信息"],
+      "params": {},
+      "steps": [{"action": "device_info"}]
+    },
+    "connect": {
+      "title": "无线连接设备",
+      "description": "通过 adb connect 连接无线调试的手机，地址形如 192.168.1.5:5555。",
+      "status": "approved",
+      "keywords": ["无线连接手机", "adb connect", "连接安卓设备"],
+      "params": {
+        "address": {"type": "string", "required": true, "description": "设备地址，如 192.168.1.5:5555"}
+      },
+      "steps": [{"action": "connect", "params": {"address": "{{address}}"}}]
+    },
+    "dump_ui": {
+      "title": "读取当前界面控件",
+      "description": "dump 手机当前界面的控件树（uiautomator），返回文字、resource-id、可点击状态和中心坐标。是安卓端的「看清界面」。",
+      "status": "approved",
+      "keywords": ["安卓界面控件", "手机当前界面控件", "读一下手机界面"],
+      "params": {
+        "limit": {"type": "integer", "required": false, "description": "最多返回多少个控件，默认 80"}
+      },
+      "steps": [{"action": "dump_ui", "params": {"limit": "{{limit}}"}}]
+    },
+    "find_control": {
+      "title": "查找控件",
+      "description": "在手机当前界面按 text/resource_id/content_desc/class_name（支持正则）查找控件，返回坐标；不点击。",
+      "status": "approved",
+      "keywords": ["查找手机控件", "手机上的按钮在哪", "找一下这个控件"],
+      "params": {
+        "text": {"type": "string", "required": false, "description": "控件文字（正则）"},
+        "resource_id": {"type": "string", "required": false, "description": "控件 resource-id（正则）"},
+        "content_desc": {"type": "string", "required": false, "description": "控件描述（正则）"},
+        "class_name": {"type": "string", "required": false, "description": "控件类名，如 android.widget.Button"},
+        "index": {"type": "integer", "required": false, "description": "命中多个时取第几个，默认 0"}
+      },
+      "steps": [{"action": "find_control", "params": {
+        "text": "{{text}}",
+        "resource_id": "{{resource_id}}",
+        "content_desc": "{{content_desc}}",
+        "class_name": "{{class_name}}",
+        "index": "{{index}}"
+      }}]
+    },
+    "tap": {
+      "title": "点击控件或坐标",
+      "description": "点击手机屏幕上的控件（按文字/resource-id/描述定位）或指定坐标。定位失败会直接报错，不会瞎点。",
+      "status": "approved",
+      "keywords": ["点手机上的", "点击手机", "手机点一下"],
+      "params": {
+        "text": {"type": "string", "required": false, "description": "要点击的控件文字（正则）"},
+        "resource_id": {"type": "string", "required": false, "description": "要点击的控件 resource-id（正则）"},
+        "content_desc": {"type": "string", "required": false, "description": "要点击的控件描述（正则）"},
+        "x": {"type": "integer", "required": false, "description": "屏幕 x 坐标"},
+        "y": {"type": "integer", "required": false, "description": "屏幕 y 坐标"},
+        "index": {"type": "integer", "required": false, "description": "命中多个时取第几个，默认 0"}
+      },
+      "steps": [{"action": "tap", "params": {
+        "text": "{{text}}",
+        "resource_id": "{{resource_id}}",
+        "content_desc": "{{content_desc}}",
+        "x": "{{x}}",
+        "y": "{{y}}",
+        "index": "{{index}}"
+      }}]
+    },
+    "long_press": {
+      "title": "长按控件",
+      "description": "长按手机上的控件或坐标，默认 800 毫秒，用于弹出长按菜单。",
+      "status": "approved",
+      "keywords": ["长按手机", "手机长按"],
+      "params": {
+        "text": {"type": "string", "required": false, "description": "控件文字（正则）"},
+        "resource_id": {"type": "string", "required": false, "description": "控件 resource-id（正则）"},
+        "x": {"type": "integer", "required": false, "description": "屏幕 x 坐标"},
+        "y": {"type": "integer", "required": false, "description": "屏幕 y 坐标"},
+        "duration": {"type": "integer", "required": false, "description": "长按时长（毫秒），默认 800"}
+      },
+      "steps": [{"action": "long_press", "params": {
+        "text": "{{text}}",
+        "resource_id": "{{resource_id}}",
+        "x": "{{x}}",
+        "y": "{{y}}",
+        "duration": "{{duration}}"
+      }}]
+    },
+    "swipe": {
+      "title": "滑动屏幕",
+      "description": "在手机上滑动。可传起止坐标，也可只给 direction=up/down/left/right 按屏幕比例滑，用于翻页、下拉刷新。",
+      "status": "approved",
+      "keywords": ["手机滑动", "手机上滑", "手机下滑", "翻页"],
+      "params": {
+        "direction": {"type": "string", "required": false, "description": "up / down / left / right（不给坐标时用）"},
+        "screen": {"type": "string", "required": false, "description": "屏幕分辨率，如 1080x2400，默认 1080x2400"},
+        "x1": {"type": "integer", "required": false, "description": "起点 x"},
+        "y1": {"type": "integer", "required": false, "description": "起点 y"},
+        "x2": {"type": "integer", "required": false, "description": "终点 x"},
+        "y2": {"type": "integer", "required": false, "description": "终点 y"},
+        "duration": {"type": "integer", "required": false, "description": "滑动时长（毫秒），默认 300"}
+      },
+      "steps": [{"action": "swipe", "params": {
+        "direction": "{{direction}}",
+        "screen": "{{screen}}",
+        "x1": "{{x1}}",
+        "y1": "{{y1}}",
+        "x2": "{{x2}}",
+        "y2": "{{y2}}",
+        "duration": "{{duration}}"
+      }}]
+    },
+    "input_text": {
+      "title": "往输入框输入英文",
+      "description": "向手机当前焦点输入框输入文字（仅 ASCII，中文请用 adb_keyboard_text）。可传 target 先点击该控件再输入。",
+      "status": "approved",
+      "keywords": ["手机输入文字", "在手机上打字", "手机输入英文"],
+      "params": {
+        "text": {"type": "string", "required": true, "description": "要输入的文字（仅 ASCII）"},
+        "target": {"type": "string", "required": false, "description": "先点击这个文字/描述的输入框（可选）"}
+      },
+      "steps": [{"action": "input_text", "params": {"text": "{{text}}", "target": "{{target}}"}}]
+    },
+    "adb_keyboard_text": {
+      "title": "输入中文",
+      "description": "通过 ADBKeyboard 输入任意文字（含中文）。需要手机安装 ADBKeyboard 并设为默认输入法，否则输入不会生效。",
+      "status": "approved",
+      "keywords": ["手机输入中文", "在手机输入中文"],
+      "params": {
+        "text": {"type": "string", "required": true, "description": "要输入的文字（支持中文）"}
+      },
+      "steps": [{"action": "adb_keyboard_text", "params": {"text": "{{text}}"}}]
+    },
+    "key_event": {
+      "title": "按物理键",
+      "description": "发送安卓按键事件，如 home / back / recent / power / enter / delete / volume_up。也可直接传数字键码。",
+      "status": "approved",
+      "keywords": ["手机返回键", "手机home键", "手机按返回", "手机音量键"],
+      "params": {
+        "key": {"type": "string", "required": true, "description": "按键名或数字键码"},
+        "times": {"type": "integer", "required": false, "description": "连按次数，默认 1"}
+      },
+      "steps": [{"action": "key_event", "params": {"key": "{{key}}", "times": "{{times}}"}}]
+    },
+    "unlock": {
+      "title": "亮屏并解锁",
+      "description": "按电源键亮屏后向上滑动，用于唤醒手机。设了密码/图案的仍需人工解锁。",
+      "status": "approved",
+      "keywords": ["解锁手机", "手机亮屏", "唤醒手机"],
+      "params": {},
+      "steps": [{"action": "unlock"}]
+    },
+    "screen_off": {
+      "title": "息屏",
+      "description": "按电源键关闭手机屏幕。",
+      "status": "approved",
+      "keywords": ["手机息屏", "关掉手机屏幕", "手机灭屏"],
+      "params": {},
+      "steps": [{"action": "screen_off"}]
+    },
+    "screenshot": {
+      "title": "手机截图",
+      "description": "截取手机当前画面保存成 png，返回文件路径。",
+      "status": "approved",
+      "keywords": ["手机截图", "手机截屏", "截手机屏幕"],
+      "params": {
+        "path": {"type": "string", "required": false, "description": "保存路径（默认 logs/screenshots/adb_时间.png）"}
+      },
+      "steps": [{"action": "screenshot", "params": {"path": "{{path}}"}}]
+    },
+    "start_app": {
+      "title": "启动手机应用",
+      "description": "按包名启动手机上的应用；知道 Activity 时可传 activity 精确启动，否则走 monkey 启动主入口。",
+      "status": "approved",
+      "keywords": ["打开手机应用", "启动手机应用"],
+      "params": {
+        "package": {"type": "string", "required": true, "description": "应用包名，如 com.android.settings"},
+        "activity": {"type": "string", "required": false, "description": "Activity 名，如 .Settings"}
+      },
+      "steps": [{"action": "start_app", "params": {"package": "{{package}}", "activity": "{{activity}}"}}]
+    },
+    "current_app": {
+      "title": "查看前台应用",
+      "description": "读取手机当前前台窗口/应用，用于确认现在停在哪个界面。",
+      "status": "approved",
+      "keywords": ["手机当前应用", "安卓前台应用", "手机在跑什么应用"],
+      "params": {},
+      "steps": [{"action": "current_app"}]
+    },
+    "list_packages": {
+      "title": "列出手机上的应用",
+      "description": "列出手机已安装的第三方应用包名，可按关键词过滤。",
+      "status": "approved",
+      "keywords": ["手机装了什么应用", "列出手机应用", "手机包名"],
+      "params": {
+        "keyword": {"type": "string", "required": false, "description": "包名关键词过滤，如 wechat"}
+      },
+      "steps": [{"action": "list_packages", "params": {"keyword": "{{keyword}}"}}]
+    },
+    "stop_app": {
+      "title": "强制停止应用",
+      "description": "强制停止手机上的某个应用（am force-stop），未保存的状态会丢失。危险动作，需 confirm=true。",
+      "status": "draft",
+      "keywords": ["停止手机应用", "关掉手机应用"],
+      "params": {
+        "package": {"type": "string", "required": true, "description": "应用包名"},
+        "confirm": {"type": "boolean", "required": true, "description": "必须传 true 才执行"}
+      },
+      "steps": [{"action": "stop_app", "params": {"package": "{{package}}", "confirm": "{{confirm}}"}}]
+    },
+    "install_apk": {
+      "title": "安装 APK",
+      "description": "把本机上的 apk 安装到手机（adb install -r）。危险动作，需 confirm=true。",
+      "status": "draft",
+      "keywords": ["安装apk到手机", "手机装apk"],
+      "params": {
+        "apk_path": {"type": "string", "required": true, "description": "本机 apk 文件路径"},
+        "grant_permissions": {"type": "boolean", "required": false, "description": "是否自动授予运行时权限"},
+        "confirm": {"type": "boolean", "required": true, "description": "必须传 true 才执行"}
+      },
+      "steps": [{"action": "install_apk", "params": {
+        "apk_path": "{{apk_path}}",
+        "grant_permissions": "{{grant_permissions}}",
+        "confirm": "{{confirm}}"
+      }}]
+    },
+    "uninstall_app": {
+      "title": "卸载应用",
+      "description": "从手机卸载指定包名的应用，数据一并清除。危险动作，需 confirm=true。",
+      "status": "draft",
+      "keywords": ["卸载手机应用", "手机卸载"],
+      "params": {
+        "package": {"type": "string", "required": true, "description": "应用包名"},
+        "confirm": {"type": "boolean", "required": true, "description": "必须传 true 才执行"}
+      },
+      "steps": [{"action": "uninstall_app", "params": {"package": "{{package}}", "confirm": "{{confirm}}"}}]
+    },
+    "reboot_device": {
+      "title": "重启设备",
+      "description": "重启手机，可传 mode=recovery / bootloader / fastboot。危险动作，需 confirm=true。",
+      "status": "draft",
+      "keywords": ["重启手机", "重启安卓设备"],
+      "params": {
+        "mode": {"type": "string", "required": false, "description": "留空为正常重启"},
+        "confirm": {"type": "boolean", "required": true, "description": "必须传 true 才执行"}
+      },
+      "steps": [{"action": "reboot_device", "params": {"mode": "{{mode}}", "confirm": "{{confirm}}"}}]
+    },
+    "adb_shell": {
+      "title": "执行 adb shell 命令",
+      "description": "直接在手机上执行任意 shell 命令，属于最高权限入口。危险动作，需 confirm=true。",
+      "status": "draft",
+      "keywords": ["adb shell", "执行手机命令"],
+      "params": {
+        "command": {"type": "string", "required": true, "description": "要执行的 shell 命令"},
+        "timeout": {"type": "integer", "required": false, "description": "超时秒数，默认 30"},
+        "confirm": {"type": "boolean", "required": true, "description": "必须传 true 才执行"}
+      },
+      "steps": [{"action": "adb_shell", "params": {
+        "command": "{{command}}",
+        "timeout": "{{timeout}}",
+        "confirm": "{{confirm}}"
+      }}]
+    }
+  }
+}

@@ -12,6 +12,7 @@ import subprocess
 import time
 from typing import Any, Dict, List, Optional
 
+from .backend_adb import AdbBackend
 from .backend_uia import UIABackend, UIAError
 from .backend_win32 import Win32Backend
 from .plugin import AppPlugin
@@ -50,6 +51,7 @@ class AppRuntime:
         self._backend = backend
         self._backend_error = ""
         self._win32: Optional[Win32Backend] = None
+        self._adb: Optional[AdbBackend] = None
 
     @property
     def win32(self) -> Win32Backend:
@@ -57,6 +59,13 @@ class AppRuntime:
         if self._win32 is None:
             self._win32 = Win32Backend()
         return self._win32
+
+    @property
+    def adb(self) -> AdbBackend:
+        """设备级后端（Android adb）；构造时不检查 adb 是否存在，报错留到执行时"""
+        if self._adb is None:
+            self._adb = AdbBackend()
+        return self._adb
 
     @property
     def backend(self) -> UIABackend:
@@ -126,9 +135,11 @@ class AppRuntime:
                     "error": f"缺少必填参数: {', '.join(missing)}，用法: /app run "
                              f"{plugin.app_id} {key} {{\"{missing[0]}\": ...}}"}
 
-        # 系统级插件（scope=system）：走 Win32 后端，不需要窗口
-        if (plugin.manifest.get("scope") or "app") == "system":
-            return self._execute_system(plugin, key, cap, params, started)
+        # 系统级 / 设备级插件走各自后端，不需要窗口
+        scope = plugin.manifest.get("scope") or "app"
+        if scope in ("system", "device"):
+            backend = self.win32 if scope == "system" else self.adb
+            return self._execute_external(plugin, key, cap, params, started, backend)
 
         # 自定义 driver 优先
         driver = plugin.driver()
@@ -175,13 +186,15 @@ class AppRuntime:
             "error": "" if ok else (results[-1].get("error") if results else "没有可执行步骤"),
         }
 
-    def _execute_system(self, plugin: AppPlugin, key: str, cap: Dict[str, Any],
-                        params: Dict[str, Any], started: float) -> Dict[str, Any]:
+    def _execute_external(self, plugin: AppPlugin, key: str, cap: Dict[str, Any],
+                          params: Dict[str, Any], started: float,
+                          backend: Any) -> Dict[str, Any]:
+        """执行非窗口类后端（win32 / adb）的 action 步骤"""
         results = []
         for step in cap.get("steps") or []:
             action = step.get("action", "")
             step_params = fill_template(step.get("params") or {}, params)
-            result = self.win32.act(action, step_params)
+            result = backend.act(action, step_params)
             results.append({"action": action, **result})
             if not result.get("success"):
                 break
@@ -201,6 +214,17 @@ class AppRuntime:
 
     def _execute_builtin(self, app_key: str, capability: str,
                          params: Dict[str, Any]) -> Dict[str, Any]:
+        plugin = self.registry.get(app_key)
+        if plugin is None:
+            return {"success": False, "error": f"未找到应用插件: {app_key}"}
+
+        # 内置能力全是窗口级操作，系统级/设备级插件没有窗口
+        scope = plugin.manifest.get("scope") or "app"
+        if scope != "app":
+            return {"success": False,
+                    "error": f"{plugin.app_id} 是 {scope} 级插件，不支持窗口类内置能力「{capability}」，"
+                             f"可用能力见 /app capabilities {plugin.app_id}"}
+
         if capability == "@snapshot":
             win = self.backend.find_window(params.get("window") or {}, timeout=1)
             if win is None:
@@ -208,9 +232,6 @@ class AppRuntime:
             items = self.backend.snapshot(win, only_interactive=params.get("only_interactive", True))
             return {"success": True, "count": len(items), "controls": items}
 
-        plugin = self.registry.get(app_key)
-        if plugin is None:
-            return {"success": False, "error": f"未找到应用插件: {app_key}"}
         try:
             win = self.get_window(plugin)
         except UIAError as e:
@@ -242,6 +263,8 @@ class AppControlHub:
   /app template                 查看说明书/清单模板路径与用法
 系统级: /app run windows_system <能力>  —— 进程/服务/注册表/电源/防火墙/DLL注入
         （系统插件在 plugins/apps/windows_system，危险能力默认 draft，需 approve 解锁）
+设备级: /app run android_device <能力>  —— 安卓手机/模拟器的控件树、点击、输入、截图、装应用
+        （设备插件在 plugins/apps/android_device，需要 adb 在 PATH 或设置 ADB_PATH）
 说明: 说明书 spec.json 可直接人工编辑；AI 的修改只写 spec.pending.json，
       必须经 /app approve 才生效。"""
 
@@ -291,6 +314,8 @@ class AppControlHub:
         # 2. 打开/启动 <软件>（没有匹配到具体按钮时才启动整个应用）
         if any(w in text for w in ("打开", "启动", "运行")):
             for plugin in self.registry.all():
+                if (plugin.manifest.get("scope") or "app") != "app":
+                    continue
                 if any(alias and alias.lower() in lower for alias in plugin.aliases):
                     result = self.runtime.execute(plugin.app_id, "@launch", {})
                     if result.get("success"):
@@ -359,8 +384,9 @@ class AppControlHub:
             pending = "待审" if p.load_pending() else ""
             counts = spec_mod.count_by_status(p.spec)
             scope = p.manifest.get("scope") or "app"
+            backend_name = p.manifest.get("backend") or ("uia" if scope == "app" else "")
             lines.append(
-                f"  {p.app_id:<16} {p.name:<12} [{scope:<6}] 可执行 {approved}/{total}  "
+                f"  {p.app_id:<16} {p.name:<12} [{scope}/{backend_name}] 可执行 {approved}/{total}  "
                 f"状态{counts or {}} {pending}  exe={p.exe or '-'}")
         return {"success": True, "result": "\n".join(lines)}
 
@@ -463,6 +489,7 @@ class AppControlHub:
             f"说明书/清单模板目录: {tpl}\n"
             f"  应用级插件: app.json + spec.json（7 个动作示例，含复合步骤与快捷键）\n"
             f"  系统级插件: app.system.json + spec.system.json（含危险动作 confirm 写法）\n"
+            f"  设备级插件: 参考 apps/android_device（scope=device + backend=adb）\n"
             f"新建插件: 复制该目录为 apps/<app_id>/，改 app_id 与 window，"
             f"再手写能力或 /app probe <app_id> 自动扫描")}
 

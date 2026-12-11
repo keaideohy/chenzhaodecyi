@@ -14,6 +14,7 @@ appctl - 应用底层控制层（后门模式）
 """
 from typing import Optional
 
+from .backend_adb import AdbBackend, AdbError
 from .backend_uia import UIABackend, UIAError, UIA_OK
 from .backend_win32 import Win32Backend
 from .plugin import AppPlugin
@@ -34,7 +35,7 @@ def get_hub() -> AppControlHub:
 
 
 __all__ = [
-    "UIABackend", "UIAError", "UIA_OK", "Win32Backend",
+    "UIABackend", "UIAError", "UIA_OK", "Win32Backend", "AdbBackend", "AdbError",
     "AppPlugin", "AppRegistry", "AppRuntime", "AppControlHub",
     "BUILTIN_CAPABILITIES", "SpecProbe", "SpecOptimizer", "get_hub",
 ]

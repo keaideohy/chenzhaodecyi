@@ -1,0 +1,12 @@
+{
+  "app_id": "android_device",
+  "name": "Android 设备",
+  "aliases": ["安卓", "安卓手机", "android", "手机", "模拟器", "adb"],
+  "exe": "",
+  "scope": "device",
+  "backend": "adb",
+  "window": {},
+  "launch": {},
+  "plugin_version": 1,
+  "notes": "设备级插件：通过 adb 控制安卓手机/模拟器（控件树、点击、输入、截图、装应用）。需要在 PATH 里有 adb，或设置环境变量 ADB_PATH 指向 adb.exe；多设备时传 serial 或设置 ANDROID_SERIAL。"
+}

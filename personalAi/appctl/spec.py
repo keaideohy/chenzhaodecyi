@@ -88,8 +88,8 @@ def validate(spec: Dict[str, Any]) -> List[str]:
         return ["说明书不是 JSON 对象"]
     if not spec.get("app_id"):
         errors.append("缺少 app_id")
-    # 系统级能力（scope=system）不定位窗口，允许 window 为空
-    if spec.get("scope") != "system":
+    # 系统级/设备级能力（scope=system/device）不定位窗口，允许 window 为空
+    if spec.get("scope") not in ("system", "device"):
         if not isinstance(spec.get("window"), dict) or not spec["window"]:
             errors.append("缺少 window 定位规则（title_regex / class_name / exe 至少一个）")
     caps = spec.get("capabilities")
