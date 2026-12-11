@@ -1,0 +1,12 @@
+{
+  "app_id": "windows_system",
+  "name": "Windows 系统",
+  "aliases": ["windows", "系统", "电脑", "本机"],
+  "exe": "",
+  "scope": "system",
+  "backend": "win32",
+  "window": {},
+  "launch": {},
+  "plugin_version": 1,
+  "notes": "系统级插件：控制操作系统本身（剪贴板/音量/进程/服务/注册表/电源/注入）。scope=system 时走 Win32 后端，不需要窗口。"
+}

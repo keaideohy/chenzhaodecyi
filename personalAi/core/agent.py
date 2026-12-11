@@ -211,6 +211,15 @@ class PersonalAIAgent:
         )
         self.action_recorder = ActionRecorder(self.mouse, self.keyboard if hasattr(self, 'keyboard') else None)
         
+        # ===== 第十七步：应用底层控制（后门模式，说明书驱动，不依赖视觉）=====
+        try:
+            from appctl import AppControlHub
+            self.app_hub = AppControlHub()
+            self.logger.info("✅ 应用控制层就绪（UIA 后门模式）")
+        except Exception as e:
+            self.app_hub = None
+            self.logger.warning(f"应用控制层不可用: {e}")
+        
         # ===== 状态管理 =====
         self.learning_mode = False
         self.last_command_time = time.time()
@@ -239,6 +248,14 @@ class PersonalAIAgent:
         self.logger.info(f"📝 执行指令: {instruction}")
         
         # ===== 1. 系统命令 =====
+        if instruction.startswith("/app"):
+            if not self.app_hub:
+                return {"success": False, "error": "应用控制层不可用（需要 uiautomation）"}
+            return self.app_hub.handle(instruction[4:].strip())
+        if instruction.startswith("应用控制"):
+            if not self.app_hub:
+                return {"success": False, "error": "应用控制层不可用（需要 uiautomation）"}
+            return self.app_hub.handle(instruction[4:].strip())
         if instruction == "状态":
             return self._show_status()
         elif instruction == "帮助":
@@ -256,6 +273,15 @@ class PersonalAIAgent:
                 return await self.think_act_loop.execute(task)
             else:
                 return {"success": False, "error": "思考-行动循环模块不可用"}
+        
+        # ===== 1.5 说明书优先：已核准的控件级能力直接执行，不进入截图/OCR 链路 =====
+        if self.app_hub:
+            try:
+                hit = self.app_hub.try_natural(instruction)
+                if hit and hit.get('success'):
+                    return hit
+            except Exception as e:
+                self.logger.warning(f"应用控制层匹配失败: {e}")
         
         # ===== 2. 检查是否是技能调用 =====
         skill_result = await self._try_skill_execution(instruction)
@@ -331,6 +357,7 @@ class PersonalAIAgent:
   停止学习 - 停止学习模式
   对话历史 - 显示对话历史
   思考执行 <任务> - 使用AI思考-行动循环执行复杂任务
+  /app help - 应用底层控制（插件+说明书，不靠视觉识别）
   exit - 退出程序
 
 其他:

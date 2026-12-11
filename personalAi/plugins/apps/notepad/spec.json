@@ -1,0 +1,180 @@
+{
+  "app_id": "notepad",
+  "app_name": "记事本",
+  "schema_version": 1,
+  "spec_version": 1,
+  "status": "approved",
+  "updated_at": "2026-12-11 19:20:00",
+  "updated_by": "human",
+  "notes": "示例说明书：全部能力由人工确认。AI 的改动会写到 spec.pending.json，需人工 /app approve 才生效。",
+  "window": {
+    "class_name": "Notepad"
+  },
+  "capabilities": {
+    "write_text": {
+      "title": "写入文本",
+      "description": "把内容写进记事本的编辑区，替换当前全文。适合「帮我记一下：xxx」这类需求。",
+      "status": "approved",
+      "keywords": ["写入", "输入", "记一下", "打字", "编辑内容"],
+      "params": {
+        "text": {
+          "type": "string",
+          "required": true,
+          "description": "要写进记事本的完整文本"
+        }
+      },
+      "steps": [
+        {
+          "action": "set_value",
+          "selector": {
+            "control_type": "DocumentControl",
+            "class_name": "RichEditD2DPT",
+            "name_regex": "文本编辑器|Text editor",
+            "path": [
+              {
+                "control_type": "PaneControl",
+                "class_name": "NotepadTextBox"
+              }
+            ]
+          },
+          "params": {
+            "value": "{{text}}"
+          }
+        }
+      ]
+    },
+    "read_text": {
+      "title": "读取当前文本",
+      "description": "读出记事本编辑区里的全部文字，用于回读确认写入了什么。",
+      "status": "approved",
+      "keywords": ["读取", "读一下", "看看写了什么", "读出内容", "当前文本", "内容"],
+      "params": {},
+      "steps": [
+        {
+          "action": "get_value",
+          "selector": {
+            "control_type": "DocumentControl",
+            "class_name": "RichEditD2DPT",
+            "name_regex": "文本编辑器|Text editor",
+            "path": [
+              {
+                "control_type": "PaneControl",
+                "class_name": "NotepadTextBox"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "open_file_menu": {
+      "title": "打开「文件」菜单",
+      "description": "展开标题栏下方的文件菜单，之后可继续点击新建、保存等菜单项。",
+      "status": "approved",
+      "keywords": ["文件菜单", "打开文件", "菜单"],
+      "params": {},
+      "steps": [
+        {
+          "action": "click",
+          "selector": {
+            "automation_id": "File",
+            "control_type": "MenuItemControl",
+            "name": "文件",
+            "path": [
+              {
+                "control_type": "PaneControl",
+                "class_name": "Microsoft.UI.Content.DesktopChildSiteBridge"
+              },
+              {
+                "control_type": "PaneControl",
+                "class_name": "InputSiteWindowClass"
+              },
+              {
+                "automation_id": "MenuBar",
+                "control_type": "MenuBarControl"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "new_tab": {
+      "title": "新建标签页",
+      "description": "点右上角的加号新建一个空白标签页，相当于新建一个空白文档。",
+      "status": "approved",
+      "keywords": ["新建", "新标签", "加号", "新文档"],
+      "params": {},
+      "steps": [
+        {
+          "action": "click",
+          "selector": {
+            "automation_id": "AddButton",
+            "control_type": "ButtonControl",
+            "path": [
+              {
+                "control_type": "PaneControl",
+                "class_name": "Microsoft.UI.Content.DesktopChildSiteBridge"
+              },
+              {
+                "control_type": "PaneControl",
+                "class_name": "InputSiteWindowClass"
+              },
+              {
+                "automation_id": "Tabs",
+                "control_type": "TabControl"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "open_settings": {
+      "title": "打开设置",
+      "description": "打开记事本的设置面板，可调整字体、主题、自动换行等。",
+      "status": "approved",
+      "keywords": ["设置", "偏好", "字体", "主题"],
+      "params": {},
+      "steps": [
+        {
+          "action": "click",
+          "selector": {
+            "automation_id": "SettingsButton",
+            "control_type": "ButtonControl",
+            "path": [
+              {
+                "control_type": "PaneControl",
+                "class_name": "Microsoft.UI.Content.DesktopChildSiteBridge"
+              },
+              {
+                "control_type": "PaneControl",
+                "class_name": "InputSiteWindowClass"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "focus_editor": {
+      "title": "聚焦编辑区",
+      "description": "把键盘焦点放到编辑区，之后可用 hotkey 发送 Ctrl+A、Ctrl+S 等快捷键。",
+      "status": "approved",
+      "keywords": ["聚焦", "光标", "选中全部"],
+      "params": {},
+      "steps": [
+        {
+          "action": "focus",
+          "selector": {
+            "control_type": "DocumentControl",
+            "class_name": "RichEditD2DPT",
+            "name_regex": "文本编辑器|Text editor",
+            "path": [
+              {
+                "control_type": "PaneControl",
+                "class_name": "NotepadTextBox"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

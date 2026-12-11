@@ -34,3 +34,7 @@ screenshots/
 
 # ===== 归档目录（临时脚本 / 损坏目录备份，仅本地保留）=====
 _archive/
+
+# ===== 说明书运行态（待审版本与历史备份不入库）=====
+spec.pending.json
+spec.history/

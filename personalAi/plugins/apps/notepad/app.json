@@ -1,0 +1,16 @@
+{
+  "app_id": "notepad",
+  "name": "记事本",
+  "aliases": ["notepad", "记事本", "文本编辑器"],
+  "exe": "notepad.exe",
+  "window": {
+    "class_name": "Notepad"
+  },
+  "launch": {
+    "command": "notepad.exe",
+    "args": []
+  },
+  "backend": "uia",
+  "plugin_version": 1,
+  "notes": "Windows 11 记事本示例插件。class_name=Notepad 也可匹配到旧版记事本。"
+}

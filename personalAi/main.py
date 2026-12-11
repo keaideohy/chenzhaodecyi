@@ -63,6 +63,7 @@ class PersonalAI:
         print("\n💡 使用提示:")
         print("  • 输入 '帮助' 查看所有命令")
         print("  • 输入 '开始学习' 让我观察您的操作")
+        print("  • 输入 '/app help' 使用应用底层控制（插件+说明书，比截图识别快得多）")
         print("  • 输入 '/api menu' 配置AI服务")
         print("="*70)
     

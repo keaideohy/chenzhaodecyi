@@ -1,0 +1,56 @@
+{
+  "app_id": "example",
+  "app_name": "示例软件",
+  "schema_version": 1,
+  "spec_version": 1,
+  "status": "approved",
+  "updated_at": "2026-12-11 19:20:00",
+  "updated_by": "human",
+  "notes": "示例说明书。每个能力 = 这个软件里的一个按钮/输入框/菜单项的用法说明。",
+  "window": {
+    "title_regex": ".*示例.*"
+  },
+  "capabilities": {
+    "click_ok": {
+      "title": "点击「确定」",
+      "description": "提交当前对话框。说明写清「做什么、什么场景用」，AI 才能挑对能力。",
+      "status": "approved",
+      "keywords": ["确定", "提交", "ok", "保存"],
+      "params": {},
+      "steps": [
+        {
+          "action": "click",
+          "selector": {
+            "control_type": "ButtonControl",
+            "name": "确定"
+          }
+        }
+      ]
+    },
+    "fill_name": {
+      "title": "填写名称",
+      "description": "往「名称」输入框里写入文本。参数 text 会被替换进步骤。",
+      "status": "approved",
+      "keywords": ["名称", "名字", "标题"],
+      "params": {
+        "text": {
+          "type": "string",
+          "required": true,
+          "description": "要填写的名称"
+        }
+      },
+      "steps": [
+        {
+          "action": "set_value",
+          "selector": {
+            "control_type": "EditControl",
+            "name": "名称"
+          },
+          "params": {
+            "value": "{{text}}"
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,236 @@
+{
+  "app_id": "windows_system",
+  "app_name": "Windows 系统",
+  "schema_version": 1,
+  "spec_version": 1,
+  "status": "approved",
+  "updated_at": "2026-12-11 20:05:00",
+  "updated_by": "human",
+  "notes": "系统级说明书。用户级能力已核准；进程结束、服务、注册表写入、电源、防火墙、DLL 注入、驱动加载默认 draft，跑 /app approve windows_system 才会解锁。危险动作执行时必须带 confirm=true。",
+  "window": {},
+  "capabilities": {
+    "system_info": {
+      "title": "查看系统信息",
+      "description": "读取操作系统版本、CPU、内存占用、C 盘空间和开机时长，用于回答本机配置类问题。",
+      "status": "approved",
+      "keywords": ["系统信息", "硬件信息", "内存占用", "硬盘空间", "开机多久"],
+      "params": {},
+      "steps": [{"action": "system_info"}]
+    },
+    "clipboard_get": {
+      "title": "读取剪贴板",
+      "description": "取出剪贴板里当前的文字，可用于「我刚复制的内容是什么」。",
+      "status": "approved",
+      "keywords": ["剪贴板", "复制了什么", "粘贴板"],
+      "params": {},
+      "steps": [{"action": "clipboard_get"}]
+    },
+    "clipboard_set": {
+      "title": "写入剪贴板",
+      "description": "把一段文字放进剪贴板，之后在任何地方按 Ctrl+V 就能粘贴。",
+      "status": "approved",
+      "keywords": ["复制到剪贴板", "放到剪贴板", "帮我复制"],
+      "params": {
+        "text": {"type": "string", "required": true, "description": "要放入剪贴板的文字"}
+      },
+      "steps": [{"action": "clipboard_set", "params": {"text": "{{text}}"}}]
+    },
+    "paste_text": {
+      "title": "向当前窗口输入文字",
+      "description": "把文字粘贴到当前焦点窗口（支持中文），底层是剪贴板 + Ctrl+V。",
+      "status": "approved",
+      "keywords": ["输入文字", "打字", "粘贴文字"],
+      "params": {
+        "text": {"type": "string", "required": true, "description": "要输入的文字"},
+        "window": {"type": "string", "required": false, "description": "先聚焦这个标题的窗口（可选）"}
+      },
+      "steps": [{"action": "paste_text", "params": {"text": "{{text}}", "window": "{{window}}"}}]
+    },
+    "volume_set": {
+      "title": "设置音量",
+      "description": "把系统音量调到指定百分比（通过音量键调节，精度约 ±2%）。",
+      "status": "approved",
+      "keywords": ["音量", "声音大小", "调音"],
+      "params": {
+        "level": {"type": "integer", "required": true, "description": "0-100 的目标音量"}
+      },
+      "steps": [{"action": "volume_set", "params": {"level": "{{level}}"}}]
+    },
+    "volume_mute": {
+      "title": "静音切换",
+      "description": "切换系统静音状态。",
+      "status": "approved",
+      "keywords": ["静音", "关闭声音", "mute"],
+      "params": {},
+      "steps": [{"action": "volume_mute"}]
+    },
+    "lock_screen": {
+      "title": "锁屏",
+      "description": "立即锁定当前电脑，回到登录界面。",
+      "status": "approved",
+      "keywords": ["锁屏", "锁定屏幕", "离开一下"],
+      "params": {},
+      "steps": [{"action": "lock_screen"}]
+    },
+    "screenshot": {
+      "title": "全屏截图",
+      "description": "截取所有显示器画面并保存成文件，返回文件路径。",
+      "status": "approved",
+      "keywords": ["截图", "截个屏", "屏幕保存"],
+      "params": {
+        "path": {"type": "string", "required": false, "description": "保存路径（默认 logs/screenshots/）"}
+      },
+      "steps": [{"action": "screenshot", "params": {"path": "{{path}}"}}]
+    },
+    "process_list": {
+      "title": "查看进程列表",
+      "description": "按内存占用列出正在运行的进程，可按名字过滤。",
+      "status": "approved",
+      "keywords": ["进程", "什么程序在跑", "占用内存"],
+      "params": {
+        "keyword": {"type": "string", "required": false, "description": "进程名关键词过滤"},
+        "limit": {"type": "integer", "required": false, "description": "返回条数，默认 30"}
+      },
+      "steps": [{"action": "process_list", "params": {"keyword": "{{keyword}}", "limit": "{{limit}}"}}]
+    },
+    "open_settings": {
+      "title": "打开系统设置页",
+      "description": "直接跳到 Windows 设置里的某一页，如 display、sound、network、bluetooth、apps。",
+      "status": "approved",
+      "keywords": ["打开设置", "系统设置", "设置页"],
+      "params": {
+        "page": {"type": "string", "required": false, "description": "设置页名，如 display / sound / network"}
+      },
+      "steps": [{"action": "open_settings", "params": {"page": "{{page}}"}}]
+    },
+    "open_uri": {
+      "title": "打开链接或协议",
+      "description": "用默认程序打开 URL 或系统协议（http/https/ms-settings/file 等）。",
+      "status": "approved",
+      "keywords": ["打开链接", "打开网址", "打开地址"],
+      "params": {
+        "uri": {"type": "string", "required": true, "description": "URL 或协议地址"}
+      },
+      "steps": [{"action": "open_uri", "params": {"uri": "{{uri}}"}}]
+    },
+    "start_program": {
+      "title": "启动任意程序",
+      "description": "按完整路径或环境变量中的可执行名启动程序，可带参数。",
+      "status": "approved",
+      "keywords": ["启动程序", "运行exe", "打开程序路径"],
+      "params": {
+        "path": {"type": "string", "required": true, "description": "exe 路径或命令名"},
+        "args": {"type": "string", "required": false, "description": "启动参数"}
+      },
+      "steps": [{"action": "start_program", "params": {"path": "{{path}}", "args": "{{args}}"}}]
+    },
+    "window_focus": {
+      "title": "聚焦窗口",
+      "description": "按标题关键词找到窗口并切到前台，最小化会自动还原。",
+      "status": "approved",
+      "keywords": ["切换窗口", "切到", "窗口前置"],
+      "params": {
+        "title": {"type": "string", "required": true, "description": "窗口标题关键词"}
+      },
+      "steps": [{"action": "window_focus", "params": {"title": "{{title}}"}}]
+    },
+    "process_kill": {
+      "title": "结束进程",
+      "description": "强制结束指定进程（按名字或 PID）。会丢失未保存数据，属于危险动作。",
+      "status": "draft",
+      "keywords": ["结束进程", "杀掉", "关闭进程"],
+      "params": {
+        "name": {"type": "string", "required": false, "description": "进程名，如 notepad.exe"},
+        "pid": {"type": "integer", "required": false, "description": "进程 PID"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "process_kill", "params": {"name": "{{name}}", "pid": "{{pid}}", "confirm": "{{confirm}}"}}]
+    },
+    "service_control": {
+      "title": "服务启停",
+      "description": "启动、停止或重启 Windows 服务，需要管理员权限。属于危险动作。",
+      "status": "draft",
+      "keywords": ["服务", "启动服务", "停止服务"],
+      "params": {
+        "name": {"type": "string", "required": true, "description": "服务名，如 Spooler"},
+        "action": {"type": "string", "required": true, "choices": ["start", "stop", "restart", "query", "list"], "description": "操作类型"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "service_control", "params": {"name": "{{name}}", "action": "{{action}}", "confirm": "{{confirm}}"}}]
+    },
+    "registry_read": {
+      "title": "读注册表",
+      "description": "读取注册表键值，路径格式 HKLM\\Software\\... 或 HKCU\\...。",
+      "status": "approved",
+      "keywords": ["注册表", "读取注册表"],
+      "params": {
+        "path": {"type": "string", "required": true, "description": "注册表路径"},
+        "name": {"type": "string", "required": false, "description": "值名，留空则列出全部"}
+      },
+      "steps": [{"action": "registry_read", "params": {"path": "{{path}}", "name": "{{name}}"}}]
+    },
+    "registry_write": {
+      "title": "写注册表",
+      "description": "写入注册表键值，可能影响系统或软件行为，属于危险动作。",
+      "status": "draft",
+      "keywords": ["写注册表", "修改注册表"],
+      "params": {
+        "path": {"type": "string", "required": true, "description": "注册表路径"},
+        "name": {"type": "string", "required": true, "description": "值名"},
+        "value": {"type": "string", "required": true, "description": "值内容"},
+        "type": {"type": "string", "required": false, "choices": ["str", "dword", "qword", "expand"], "description": "值类型，默认 str"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "registry_write", "params": {"path": "{{path}}", "name": "{{name}}", "value": "{{value}}", "type": "{{type}}", "confirm": "{{confirm}}"}}]
+    },
+    "shutdown": {
+      "title": "关机 / 重启 / 睡眠",
+      "description": "执行关机、重启、注销或睡眠，默认立即执行（delay 秒可延迟）。",
+      "status": "draft",
+      "keywords": ["关机", "重启", "睡眠", "注销"],
+      "params": {
+        "mode": {"type": "string", "required": false, "choices": ["关机", "重启", "注销", "睡眠"], "description": "电源操作"},
+        "delay": {"type": "integer", "required": false, "description": "延迟秒数，默认 0"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "shutdown", "params": {"mode": "{{mode}}", "delay": "{{delay}}", "confirm": "{{confirm}}"}}]
+    },
+    "firewall_rule": {
+      "title": "防火墙规则",
+      "description": "新增或删除防火墙规则，需要管理员权限。",
+      "status": "draft",
+      "keywords": ["防火墙", "放行端口", "开放端口"],
+      "params": {
+        "name": {"type": "string", "required": true, "description": "规则名"},
+        "action": {"type": "string", "required": false, "choices": ["add", "delete"], "description": "默认 add"},
+        "program": {"type": "string", "required": false, "description": "程序路径，留空则协议放行"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "firewall_rule", "params": {"name": "{{name}}", "action": "{{action}}", "program": "{{program}}", "confirm": "{{confirm}}"}}]
+    },
+    "inject_dll": {
+      "title": "DLL 注入",
+      "description": "把指定 DLL 注入到目标进程（CreateRemoteThread + LoadLibraryW）。会被杀毒软件拦截，仅限自研调试。",
+      "status": "draft",
+      "keywords": ["注入", "dll注入", "挂钩"],
+      "params": {
+        "pid": {"type": "integer", "required": true, "description": "目标进程 PID"},
+        "dll_path": {"type": "string", "required": true, "description": "DLL 绝对路径（位数需与目标进程一致）"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "inject_dll", "params": {"pid": "{{pid}}", "dll_path": "{{dll_path}}", "confirm": "{{confirm}}"}}]
+    },
+    "load_driver": {
+      "title": "加载内核驱动",
+      "description": "注册并启动内核驱动服务，需要管理员权限且驱动必须签名。",
+      "status": "draft",
+      "keywords": ["驱动", "加载驱动", "内核"],
+      "params": {
+        "sys_path": {"type": "string", "required": true, "description": ".sys 驱动文件路径"},
+        "service_name": {"type": "string", "required": false, "description": "服务名，默认 personalai_driver"},
+        "confirm": {"type": "boolean", "required": true, "description": "危险操作确认，必须为 true"}
+      },
+      "steps": [{"action": "load_driver", "params": {"sys_path": "{{sys_path}}", "service_name": "{{service_name}}", "confirm": "{{confirm}}"}}]
+    }
+  }
+}

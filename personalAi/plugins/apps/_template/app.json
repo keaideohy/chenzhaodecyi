@@ -1,0 +1,17 @@
+{
+  "app_id": "example",
+  "name": "示例软件",
+  "aliases": ["example", "示例"],
+  "exe": "example.exe",
+  "window": {
+    "exe": "example.exe",
+    "title_regex": ".*示例.*"
+  },
+  "launch": {
+    "command": "example.exe",
+    "args": []
+  },
+  "backend": "uia",
+  "plugin_version": 1,
+  "notes": "复制这个目录即可新增一个软件插件：改 app.json 的 app_id/name/exe/window，再写 spec.json。"
+}
