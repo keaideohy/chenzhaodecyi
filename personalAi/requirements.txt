@@ -16,6 +16,8 @@ beautifulsoup4==4.15.0
 # 应用底层控制（appctl）：UI Automation 控件级操作，替代截图+OCR
 uiautomation==2.0.29
 comtypes==1.5.0
+# 控制台 GUI：把 exe / 快捷方式拖进窗口添加插件
+tkinterdnd2==0.7.0
 
 # ===== 系统依赖（非 pip，按需安装）=====
 # Tesseract-OCR：默认路径 C:\Program Files\Tesseract-OCR\tesseract.exe

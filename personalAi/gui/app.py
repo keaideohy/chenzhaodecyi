@@ -6,7 +6,7 @@ PersonalAI 图形控制台
 1. 控制插件：看插件清单、看能力、直接执行、重新扫描界面
 2. 编写说明书：表单化编辑某个能力（用途/参数/步骤），保存走人工审核流程
 
-顺带一个 AI 协作页：配置多个 API（Gemini/Claude/ChatGPT/DeepSeek），
+顺带一个 AI 协作页：配置多个 API（预设或自定义接口，只需 Key + 地址 + 模型），
 填一份输入，让它们并行各做各的活。
 
 启动：
@@ -20,7 +20,7 @@ import sys
 import threading
 import traceback
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
@@ -28,8 +28,18 @@ if BASE_DIR not in sys.path:
 
 from appctl import BUILTIN_CAPABILITIES, get_hub  # noqa: E402
 from appctl import spec as spec_mod  # noqa: E402
-from core.multi_ai import (MultiAIHub, VENDOR_PRESETS, has_key,  # noqa: E402
-                           make_provider, vendor_label)
+from core.multi_ai import (MultiAIHub, PROTOCOL_BY_LABEL, PROTOCOL_LABELS,  # noqa: E402
+                           VENDOR_PRESETS, has_key, make_provider,
+                           provider_protocol)
+
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    _RootBase = TkinterDnD.Tk
+    HAS_DND = True
+except Exception:  # 未安装 tkinterdnd2 时降级为普通窗口 + 选择文件
+    DND_FILES = None
+    _RootBase = tk.Tk
+    HAS_DND = False
 
 APP_TITLE = "PersonalAI 控制台"
 UI_FONT = ("Microsoft YaHei UI", 10)
@@ -66,7 +76,7 @@ def json_or_empty(text: str, field: str):
         raise ValueError(f"{field} 不是合法 JSON: {e}") from e
 
 
-class PersonalAIGui(tk.Tk):
+class PersonalAIGui(_RootBase):
     def __init__(self):
         super().__init__()
         self.title(APP_TITLE)
@@ -245,8 +255,9 @@ class AppsTab(ttk.Frame):
         self.launch_btn.pack(side="left", padx=6)
         row2 = ttk.Frame(btns)
         row2.pack(fill="x", pady=(4, 0))
-        ttk.Button(row2, text="扫描界面", command=self.probe_selected).pack(side="left")
-        ttk.Button(row2, text="查看说明书", command=self.show_spec).pack(side="left", padx=6)
+        ttk.Button(row2, text="添加应用（拖入 exe）", command=self.add_app).pack(side="left")
+        ttk.Button(row2, text="扫描界面", command=self.probe_selected).pack(side="left", padx=6)
+        ttk.Button(row2, text="查看说明书", command=self.show_spec).pack(side="left")
 
         # ---- 右：能力 + 执行 ----
         right = ttk.Frame(pane)
@@ -406,6 +417,10 @@ class AppsTab(ttk.Frame):
             return
         _show_text_window(self, f"{plugin.app_id} 说明书", spec_mod.render_text(plugin.spec))
 
+    def add_app(self):
+        """拖入 exe / 快捷方式，自动创建插件并扫描说明书草稿"""
+        AddAppDialog(self, self.app)
+
     def run_cap(self):
         plugin = self._selected_plugin()
         capability = self.cap_var.get().strip()
@@ -440,6 +455,141 @@ class AppsTab(ttk.Frame):
         self.app.submit(
             lambda: self.app.hub.runtime.execute(plugin.app_id, capability, params),
             done, failed)
+
+
+class AddAppDialog(tk.Toplevel):
+    """拖入 exe / 快捷方式 -> 自动创建插件并扫描待审说明书"""
+
+    def __init__(self, master, app: PersonalAIGui):
+        super().__init__(master)
+        self.app = app
+        self.busy = False
+        self.title("添加应用插件")
+        self.geometry("640x460")
+        self.minsize(560, 380)
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+
+        frame = ttk.Frame(self, padding=12)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text="把软件 exe 或桌面快捷方式拖进来",
+                  font=UI_FONT_BOLD).pack(anchor="w")
+        ttk.Label(frame,
+                  text="拖入后会自动启动软件、定位窗口、扫描控件并生成待审说明书；"
+                       "到「待审审批」页核准后能力才可执行。",
+                  style="Muted.TLabel", wraplength=600, justify="left").pack(
+            anchor="w", pady=(2, 8))
+
+        self.drop_area = tk.Label(
+            frame, text=self._drop_text(), bg="#eef2ff", fg="#1d4ed8",
+            relief="groove", bd=2, height=5, justify="center",
+            font=("Microsoft YaHei UI", 11))
+        self.drop_area.pack(fill="x")
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Label(row, text="文件路径").pack(side="left")
+        self.path_var = tk.StringVar()
+        self.path_entry = ttk.Entry(row, textvariable=self.path_var)
+        self.path_entry.pack(side="left", fill="x", expand=True, padx=6)
+        ttk.Button(row, text="选择文件…", command=self.browse).pack(side="left")
+
+        btns = ttk.Frame(frame)
+        btns.pack(fill="x", pady=(10, 0))
+        self.start_btn = ttk.Button(btns, text="开始添加", style="Accent.TButton",
+                                    command=self.start)
+        self.start_btn.pack(side="left")
+        ttk.Button(btns, text="关闭", command=self.destroy).pack(side="right")
+
+        self.status = tk.Text(frame, height=8, font=MONO_FONT, wrap="word")
+        self.status.pack(fill="both", expand=True, pady=(10, 0))
+        self.status.configure(state="disabled")
+
+        if HAS_DND:
+            for widget in (self, self.drop_area, self.path_entry):
+                widget.drop_target_register(DND_FILES)
+                widget.dnd_bind("<<Drop>>", self._on_drop)
+
+    def _drop_text(self) -> str:
+        if HAS_DND:
+            return "拖到这里\n支持 .exe 和 .lnk 快捷方式"
+        return ("拖拽未启用（未安装 tkinterdnd2）\n"
+                "可用下方「选择文件…」或粘贴路径")
+
+    # ---------- 交互 ----------
+
+    def _on_drop(self, event):
+        try:
+            paths = self.tk.splitlist(event.data)
+        except Exception:
+            paths = [str(event.data)]
+        path = next((p for p in paths if p), "")
+        if not path or self.busy:
+            return
+        self.path_var.set(path)
+        self.start()
+
+    def browse(self):
+        path = filedialog.askopenfilename(
+            parent=self, title="选择程序或快捷方式",
+            filetypes=[("程序或快捷方式", "*.exe *.lnk"), ("所有文件", "*.*")])
+        if path:
+            self.path_var.set(path)
+            self.start()
+
+    def _set_status(self, text: str):
+        self.status.configure(state="normal")
+        self.status.delete("1.0", "end")
+        self.status.insert("1.0", text)
+        self.status.configure(state="disabled")
+
+    def start(self):
+        if self.busy:
+            return
+        path = self.path_var.get().strip().strip('"')
+        if not path:
+            messagebox.showinfo("提示", "先拖入或选择一个 exe / 快捷方式", parent=self)
+            return
+        if not os.path.isfile(path):
+            messagebox.showerror("路径错误", f"文件不存在:\n{path}", parent=self)
+            return
+
+        self.busy = True
+        self.start_btn.configure(state="disabled")
+        self._set_status("正在启动软件并扫描界面（最多约 20 秒，请稍候）…\n" + path)
+        self.app.log(f"添加应用: {path}")
+        self.app.submit(lambda: self.app.hub.install_from_path(path),
+                        self._done, self._failed)
+
+    def _done(self, result):
+        self.busy = False
+        self.start_btn.configure(state="normal")
+        if result.get("success"):
+            text = result.get("result") or "已添加"
+            self._set_status(text + "\n\n插件清单已刷新。")
+            self.app.log(text)
+            self.app.tab_apps.refresh(load=True)
+            self.app.tab_pending.refresh()
+            self.app.update_pending_badge()
+            app_id = result.get("app_id")
+            tree = self.app.tab_apps.app_tree
+            for iid, pid in self.app.tab_apps.plugin_ids.items():
+                if pid == app_id:
+                    tree.selection_set(iid)
+                    tree.see(iid)
+                    break
+        else:
+            error = result.get("error") or "添加失败"
+            self._set_status(error)
+            self.app.log(error)
+
+    def _failed(self, err):
+        self.busy = False
+        self.start_btn.configure(state="normal")
+        message = f"添加异常: {err}"
+        self._set_status(message)
+        self.app.log(message)
 
 
 class SpecTab(ttk.Frame):
@@ -995,10 +1145,10 @@ class AITab(ttk.Frame):
 
         left = ttk.Frame(top)
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
-        cols = ("name", "vendor", "model", "key", "task")
+        cols = ("name", "protocol", "model", "key", "task")
         self.tree = ttk.Treeview(left, columns=cols, show="headings", height=7,
                                  selectmode="extended")
-        for col, text, width in (("name", "名称", 130), ("vendor", "厂商", 130),
+        for col, text, width in (("name", "名称", 130), ("protocol", "协议", 130),
                                  ("model", "模型", 150), ("key", "密钥", 70),
                                  ("task", "任务", 280)):
             self.tree.heading(col, text=text)
@@ -1007,35 +1157,47 @@ class AITab(ttk.Frame):
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         ttk.Label(left, text="选中一行编辑；Ctrl/Shift 可多选后并行执行",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+        ttk.Label(left, text="「自定义」可接入任意 OpenAI 兼容 / Anthropic 协议服务",
+                  style="Muted.TLabel").pack(anchor="w")
 
-        right = ttk.LabelFrame(top, text="服务商配置", padding=8)
+        right = ttk.LabelFrame(top, text="服务商配置（名称 + 协议 + 地址 + 模型 + Key）",
+                               padding=8)
         right.grid(row=0, column=1, sticky="nsew")
         right.columnconfigure(1, weight=1)
 
         self.name_entry = self._field(right, 0, "名称")
-        self.vendor_combo = ttk.Combobox(right, values=list(VENDOR_PRESETS.keys()),
+        self.preset_combo = ttk.Combobox(right, values=list(VENDOR_PRESETS.keys()),
                                          state="readonly", width=16)
-        self.vendor_combo.grid(row=0, column=3, sticky="w", pady=3)
-        self.vendor_combo.bind("<<ComboboxSelected>>", self._on_vendor_change)
-        ttk.Label(right, text="厂商").grid(row=0, column=2, sticky="e", padx=(8, 4))
+        self.preset_combo.grid(row=0, column=3, sticky="w", pady=3)
+        self.preset_combo.bind("<<ComboboxSelected>>", self._on_preset_change)
+        ttk.Label(right, text="接口预设").grid(row=0, column=2, sticky="e", padx=(8, 4))
 
-        self.base_entry = self._field(right, 1, "Base URL")
-        self.model_entry = self._field(right, 2, "模型")
-        self.key_entry = self._field(right, 3, "API Key", show="*")
+        ttk.Label(right, text="协议").grid(row=1, column=0, sticky="e", padx=(0, 6), pady=3)
+        self.protocol_combo = ttk.Combobox(right, values=list(PROTOCOL_LABELS.values()),
+                                           state="readonly", width=16)
+        self.protocol_combo.grid(row=1, column=1, sticky="w", pady=3)
+        self.protocol_combo.set(PROTOCOL_LABELS["openai"])
+        ttk.Label(right, text="自定义接口按服务商文档选择请求协议",
+                  style="Muted.TLabel").grid(row=1, column=2, columnspan=2,
+                                             sticky="w", padx=(8, 0))
+
+        self.base_entry = self._field(right, 2, "Base URL")
+        self.model_entry = self._field(right, 3, "模型")
+        self.key_entry = self._field(right, 4, "API Key", show="*")
         self.show_key = tk.BooleanVar(value=False)
         ttk.Checkbutton(right, text="显示", variable=self.show_key,
-                        command=self._toggle_key).grid(row=3, column=2, sticky="w")
+                        command=self._toggle_key).grid(row=4, column=2, sticky="w")
 
-        ttk.Label(right, text="任务").grid(row=4, column=0, sticky="ne", pady=3)
+        ttk.Label(right, text="任务").grid(row=5, column=0, sticky="ne", pady=3)
         self.task_box = tk.Text(right, height=3, font=UI_FONT, wrap="word")
-        self.task_box.grid(row=4, column=1, columnspan=3, sticky="nsew", pady=3)
+        self.task_box.grid(row=5, column=1, columnspan=3, sticky="nsew", pady=3)
         self.enabled_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(right, text="参与执行", variable=self.enabled_var).grid(
-            row=5, column=1, sticky="w")
-        right.rowconfigure(4, weight=1)
+            row=6, column=1, sticky="w")
+        right.rowconfigure(5, weight=1)
 
         btns = ttk.Frame(right)
-        btns.grid(row=6, column=0, columnspan=4, sticky="ew", pady=(8, 0))
+        btns.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(8, 0))
         ttk.Button(btns, text="新增", command=self.new_provider).pack(side="left")
         ttk.Button(btns, text="保存配置", style="Accent.TButton",
                    command=self.save_provider).pack(side="left", padx=6)
@@ -1095,8 +1257,9 @@ class AITab(ttk.Frame):
         providers = self.app.ai_hub.providers()
         self.tree.delete(*self.tree.get_children())
         for p in providers:
+            protocol = provider_protocol(p)
             self.tree.insert("", "end", iid=p["name"], values=(
-                p.get("name", ""), vendor_label(p.get("vendor", "")),
+                p.get("name", ""), PROTOCOL_LABELS.get(protocol, protocol),
                 p.get("model", ""), "已配置" if has_key(p) else "缺失",
                 (p.get("task") or "").replace("\n", " ")[:60]))
         if providers and not self.tree.selection():
@@ -1134,7 +1297,10 @@ class AITab(ttk.Frame):
         self.editing_original = provider.get("name", "")
         self.name_entry.delete(0, "end")
         self.name_entry.insert(0, provider.get("name", ""))
-        self.vendor_combo.set(provider.get("vendor") or "custom")
+        vendor = provider.get("vendor") or "custom"
+        self.preset_combo.set(vendor if vendor in VENDOR_PRESETS else "custom")
+        protocol = provider_protocol(provider)
+        self.protocol_combo.set(PROTOCOL_LABELS.get(protocol, PROTOCOL_LABELS["openai"]))
         self.base_entry.delete(0, "end")
         self.base_entry.insert(0, provider.get("base_url", ""))
         self.model_entry.delete(0, "end")
@@ -1145,53 +1311,68 @@ class AITab(ttk.Frame):
         self.task_box.insert("1.0", provider.get("task", ""))
         self.enabled_var.set(bool(provider.get("enabled", True)))
 
-    def _on_vendor_change(self, _event=None):
-        preset = VENDOR_PRESETS.get(self.vendor_combo.get()) or VENDOR_PRESETS["custom"]
+    def _on_preset_change(self, _event=None):
+        """选择预设只做快速填充：地址/模型为空或仍等于旧预设时才替换"""
+        preset = VENDOR_PRESETS.get(self.preset_combo.get()) or VENDOR_PRESETS["custom"]
         base = self.base_entry.get().strip()
         model = self.model_entry.get().strip()
-        current_vendor = None
-        if self.editing_original:
-            provider = self.app.ai_hub.get(self.editing_original) or {}
-            current_vendor = provider.get("vendor")
-        old = VENDOR_PRESETS.get(current_vendor or "") or {}
+        current_provider = ((self.app.ai_hub.get(self.editing_original) or {})
+                            if self.editing_original else {})
+        old = VENDOR_PRESETS.get(current_provider.get("vendor") or "") or {}
         if not base or base == old.get("base_url"):
             self.base_entry.delete(0, "end")
             self.base_entry.insert(0, preset["base_url"])
         if not model or model == old.get("model"):
             self.model_entry.delete(0, "end")
             self.model_entry.insert(0, preset["model"])
+        self.protocol_combo.set(PROTOCOL_LABELS.get(preset["protocol"],
+                                                    PROTOCOL_LABELS["openai"]))
 
     def new_provider(self):
         self.editing_original = ""
         self.tree.selection_remove(*self.tree.selection())
         for entry in (self.name_entry, self.base_entry, self.model_entry, self.key_entry):
             entry.delete(0, "end")
-        self.vendor_combo.set("custom")
+        self.preset_combo.set("custom")
+        self.protocol_combo.set(PROTOCOL_LABELS["openai"])
         self.task_box.delete("1.0", "end")
         self.enabled_var.set(True)
         self.name_entry.focus_set()
-        self.app.log("新增服务商：填写名称/厂商/密钥/任务后点「保存配置」")
+        self.app.log("新增服务商：填名称、协议、Base URL、模型、Key 后点「保存配置」")
 
     def save_provider(self):
         name = self.name_entry.get().strip()
         if not name:
             messagebox.showerror("校验失败", "服务商名称不能为空")
             return
-        vendor = self.vendor_combo.get() or "custom"
+        vendor = self.preset_combo.get() or "custom"
+        preset = VENDOR_PRESETS.get(vendor) or VENDOR_PRESETS["custom"]
+        base_url = self.base_entry.get().strip() or preset["base_url"]
+        model = self.model_entry.get().strip() or preset["model"]
+        if not base_url:
+            messagebox.showerror("校验失败",
+                                 "Base URL 不能为空。自定义接口请填写服务商提供的接口地址，"
+                                 "例如 https://api.example.com/v1")
+            return
+        if not model:
+            messagebox.showerror("校验失败", "模型不能为空，请填写服务商文档里的模型名")
+            return
+        protocol = PROTOCOL_BY_LABEL.get(self.protocol_combo.get(), preset["protocol"])
         provider = make_provider(
             name, vendor,
             api_key=self.key_entry.get().strip(),
-            base_url=self.base_entry.get().strip(),
-            model=self.model_entry.get().strip(),
+            base_url=base_url,
+            model=model,
             task=self.task_box.get("1.0", "end").strip(),
-            enabled=self.enabled_var.get())
+            enabled=self.enabled_var.get(),
+            protocol=protocol)
         if self.editing_original and self.editing_original != name:
             self.app.ai_hub.remove(self.editing_original)
         self.app.ai_hub.upsert(provider)
         self.editing_original = name
         self.refresh()
         self.tree.selection_set(name)
-        self.app.log(f"服务商 {name} 已保存")
+        self.app.log(f"服务商 {name} 已保存（{PROTOCOL_LABELS.get(protocol)} · {model}）")
 
     def delete_provider(self):
         sel = self.tree.selection()
@@ -1408,6 +1589,8 @@ class HelpTab(ttk.Frame):
 
 二、推荐流程
 
+  0. 应用控制页 -> 点「添加应用（拖入 exe）」，把软件 exe 或桌面快捷方式拖进窗口；
+     程序会自动启动软件、定位窗口、扫描控件并生成待审说明书
   1. 打开目标软件窗口
   2. 应用控制页 -> 选中插件 -> 点「扫描界面」，控件清单进入待审
   3. 待审审批页 -> 双击「核准」列勾选 -> 点「核准勾选」
@@ -1428,8 +1611,12 @@ class HelpTab(ttk.Frame):
 
 四、AI 协作怎么配
 
-  每个服务商 = 名称 + 厂商 + Base URL + 模型 + API Key + 一句任务说明。
-  厂商预设：Gemini（资料搜集）、Claude（分析）、OpenAI（文档）、DeepSeek（总结）。
+  每个服务商 = 名称 + 协议 + Base URL + 模型 + API Key + 一句任务说明。
+  「接口预设」只是帮你填好 Base URL 和模型（DeepSeek/OpenAI/Gemini/Claude/Kimi/
+  智谱/通义/硅基流动/OpenRouter）；接其他服务时选「自定义」，
+  填服务商给的 Base URL、模型名和 Key 即可，不需要改代码。
+  协议选「OpenAI 兼容」或「Anthropic Messages」，按服务商文档选择。
+
   填好共同输入后，选中多个服务商点「并行执行选中」，谁先回来谁先显示。
 
   密钥只写到本地 personalAi/data/ai_providers.json，该文件已被 .gitignore 忽略。

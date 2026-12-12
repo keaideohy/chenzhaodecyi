@@ -21,7 +21,8 @@ DEFAULT_CONFIG_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "data", "ai_providers.json")
 
-# 厂商预设：协议 + 默认端点 + 默认模型
+# 接口预设：协议 + 默认端点 + 默认模型
+# 预设只用于少填几项；任何 OpenAI 兼容 / Anthropic 协议的服务都可以用「自定义」接入
 VENDOR_PRESETS: Dict[str, Dict[str, Any]] = {
     "deepseek": {
         "label": "DeepSeek",
@@ -47,8 +48,38 @@ VENDOR_PRESETS: Dict[str, Dict[str, Any]] = {
         "base_url": "https://api.anthropic.com",
         "model": "claude-3-5-sonnet-latest",
     },
+    "moonshot": {
+        "label": "Kimi / Moonshot",
+        "protocol": "openai",
+        "base_url": "https://api.moonshot.cn/v1",
+        "model": "kimi-k3",
+    },
+    "zhipu": {
+        "label": "智谱 GLM",
+        "protocol": "openai",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "model": "glm-4-flash",
+    },
+    "dashscope": {
+        "label": "通义千问",
+        "protocol": "openai",
+        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "model": "qwen-plus",
+    },
+    "siliconflow": {
+        "label": "硅基流动",
+        "protocol": "openai",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "model": "deepseek-ai/DeepSeek-V3",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "protocol": "openai",
+        "base_url": "https://openrouter.ai/api/v1",
+        "model": "openai/gpt-4o-mini",
+    },
     "custom": {
-        "label": "自定义(OpenAI 兼容)",
+        "label": "自定义",
         "protocol": "openai",
         "base_url": "",
         "model": "",
@@ -63,6 +94,7 @@ DEFAULT_PROVIDERS: List[Dict[str, Any]] = [
 ]
 
 PROTOCOL_LABELS = {"openai": "OpenAI 兼容", "anthropic": "Anthropic Messages"}
+PROTOCOL_BY_LABEL = {v: k for k, v in PROTOCOL_LABELS.items()}
 
 
 def vendor_label(vendor: str) -> str:
@@ -70,13 +102,23 @@ def vendor_label(vendor: str) -> str:
     return preset["label"]
 
 
+def provider_protocol(provider: Dict[str, Any]) -> str:
+    """服务商实际使用的协议：显式配置优先，否则回落到预设"""
+    if provider.get("protocol") in PROTOCOL_LABELS:
+        return provider["protocol"]
+    preset = VENDOR_PRESETS.get(provider.get("vendor") or "custom") or VENDOR_PRESETS["custom"]
+    return preset["protocol"]
+
+
 def make_provider(name: str, vendor: str = "custom", api_key: str = "",
                   base_url: Optional[str] = None, model: Optional[str] = None,
-                  task: str = "", enabled: bool = True) -> Dict[str, Any]:
+                  task: str = "", enabled: bool = True,
+                  protocol: Optional[str] = None) -> Dict[str, Any]:
     preset = VENDOR_PRESETS.get(vendor) or VENDOR_PRESETS["custom"]
     return {
         "name": name,
         "vendor": vendor,
+        "protocol": protocol if protocol in PROTOCOL_LABELS else preset["protocol"],
         "api_key": api_key,
         "base_url": base_url if base_url is not None else preset["base_url"],
         "model": model if model is not None else preset["model"],
@@ -239,10 +281,9 @@ class MultiAIHub:
 
 
 def call_provider(provider: Dict[str, Any], prompt: str, timeout: float = 180.0) -> str:
-    """按厂商协议发一次请求，返回纯文本结果"""
-    vendor = provider.get("vendor") or "custom"
-    preset = VENDOR_PRESETS.get(vendor) or VENDOR_PRESETS["custom"]
-    protocol = preset["protocol"]
+    """按协议发一次请求，返回纯文本结果"""
+    preset = VENDOR_PRESETS.get(provider.get("vendor") or "custom") or VENDOR_PRESETS["custom"]
+    protocol = provider_protocol(provider)
     base_url = (provider.get("base_url") or preset["base_url"]).rstrip("/")
     model = provider.get("model") or preset["model"]
     key = (provider.get("api_key") or "").strip()
@@ -252,7 +293,12 @@ def call_provider(provider: Dict[str, Any], prompt: str, timeout: float = 180.0)
         raise ValueError(f"{provider.get('name')}: 未配置模型")
 
     if protocol == "anthropic":
-        url = f"{base_url}/v1/messages"
+        if base_url.endswith("/messages"):
+            url = base_url
+        elif base_url.endswith("/v1"):
+            url = f"{base_url}/messages"
+        else:
+            url = f"{base_url}/v1/messages"
         headers = {
             "x-api-key": key,
             "anthropic-version": "2023-06-01",
@@ -264,7 +310,8 @@ def call_provider(provider: Dict[str, Any], prompt: str, timeout: float = 180.0)
             "messages": [{"role": "user", "content": prompt}],
         }
     else:
-        url = f"{base_url}/chat/completions"
+        # 允许直接填到 /chat/completions 的完整地址，也兼容只填到 /v1 的写法
+        url = base_url if base_url.endswith("/chat/completions") else f"{base_url}/chat/completions"
         headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
         payload = {
             "model": model,

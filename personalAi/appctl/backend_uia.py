@@ -87,23 +87,31 @@ class UIABackend:
         self.default_timeout = default_timeout
         self.max_depth = max_depth
         self._pid_names: Optional[Dict[int, str]] = None
+        self._pid_names_at = 0.0
 
     # ================= 窗口 =================
+
+    PID_CACHE_TTL = 2.0
 
     def _exe_name(self, pid: int) -> str:
         if not pid:
             return ""
-        if self._pid_names is None:
-            mapping: Dict[int, str] = {}
-            try:
-                for proc in auto.GetProcesses() or []:
-                    name = _call(lambda: proc.exeName, "") or ""
-                    if name:
-                        mapping[proc.pid] = name
-            except Exception:
-                pass
-            self._pid_names = mapping
+        if self._pid_names is None or time.time() - self._pid_names_at > self.PID_CACHE_TTL:
+            self._refresh_pid_names()
         return self._pid_names.get(pid, "")
+
+    def _refresh_pid_names(self) -> None:
+        """重建 pid -> exe 映射；带短 TTL，新启动的软件才能立刻按 exe 匹配到窗口"""
+        mapping: Dict[int, str] = {}
+        try:
+            for proc in auto.GetProcesses() or []:
+                name = _call(lambda: proc.exeName, "") or ""
+                if name:
+                    mapping[proc.pid] = name
+        except Exception:
+            pass
+        self._pid_names = mapping
+        self._pid_names_at = time.time()
 
     @staticmethod
     def _patterns(control) -> Dict[str, bool]:

@@ -31,6 +31,34 @@ BUILTIN_CAPABILITIES = {
 }
 
 
+def resolve_launch_target(path: str) -> str:
+    """快捷方式 .lnk -> 真实 exe；解析失败原样返回（启动时交给 shell 处理）"""
+    if not path.lower().endswith(".lnk"):
+        return path
+    try:
+        import pythoncom
+        from win32com.client import Dispatch
+        # 只初始化不反初始化：调用线程可能还在用 UIA/COM，反初始化会把整条线程的 COM 关掉
+        pythoncom.CoInitialize()
+        target = Dispatch("WScript.Shell").CreateShortcut(path).TargetPath
+        if target and os.path.exists(target):
+            return os.path.abspath(target)
+    except Exception:
+        pass
+    try:
+        completed = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(New-Object -ComObject WScript.Shell).CreateShortcut($env:APPCTL_LNK).TargetPath"],
+            env=dict(os.environ, APPCTL_LNK=path),
+            capture_output=True, text=True, timeout=15)
+        target = (completed.stdout or "").strip()
+        if target and os.path.exists(target):
+            return os.path.abspath(target)
+    except Exception:
+        pass
+    return path
+
+
 def fill_template(value: Any, params: Dict[str, Any]) -> Any:
     """把步骤里的 {{参数名}} 替换成实际参数"""
     if isinstance(value, str):
@@ -268,7 +296,7 @@ class AppControlHub:
     HELP = """[应用控制 · 后门模式]
   /app list                     列出已装插件与能力
   /app windows                  列出当前窗口（含 exe / class）
-  /app add <标题或exe> [id]     为软件生成插件 + 扫描说明书草稿
+  /app add <exe或快捷方式 或 标题> [id]  生成插件 + 扫描说明书草稿（GUI 可直接拖入 exe）
   /app probe <app>              重新扫描界面，新控件进待审
   /app spec <app>               查看说明书（人读格式）
   /app pending [app]            查看 AI 提交的待审变更
@@ -416,19 +444,16 @@ class AppControlHub:
 
     def _cmd_add(self, target: str = "", app_id: str = "", *_) -> Dict[str, Any]:
         if not target:
-            return {"success": False, "error": "用法: /app add <窗口标题关键词 或 exe路径> [app_id]"}
+            return {"success": False,
+                    "error": "用法: /app add <exe/快捷方式路径 或 窗口标题关键词> [app_id]"}
+        raw = os.path.expanduser(target.strip('"'))
+        if os.path.isfile(raw):
+            return self.install_from_path(raw, app_id)
 
         backend = self.runtime.backend
-        exe_path = target if os.path.exists(target) else ""
-        if exe_path:
-            subprocess.Popen([exe_path])
-            time.sleep(1.5)
-            rule = {"exe": os.path.basename(exe_path)}
-        else:
-            rule = {"title_regex": re.escape(target)}
-
+        rule = {"title_regex": re.escape(target)}
         win = backend.find_window(rule, timeout=2)
-        if win is None and not exe_path:
+        if win is None:
             # 再用 exe 名或全窗口模糊匹配
             for w in backend.list_windows():
                 if target.lower() in f"{w['name']} {w['exe']}".lower():
@@ -440,7 +465,7 @@ class AppControlHub:
                     "error": f"没找到匹配「{target}」的窗口，请先打开软件或用 /app windows 查看"}
 
         info = backend.describe(win, with_exe=True)
-        exe = info.get("exe") or os.path.basename(exe_path) or ""
+        exe = info.get("exe") or ""
         stem = os.path.splitext(exe)[0] or info["name"]
         inferred_id = app_id or slug(stem, "app").lower()
         # 窗口标题常是「文档1 - Word」这种格式，取最后一段当应用名更可读
@@ -450,21 +475,123 @@ class AppControlHub:
         if info.get("class_name"):
             window_rule["class_name"] = info["class_name"]
 
-        plugin = self.registry.create(
-            inferred_id,
-            name=display_name,
-            window_rule=window_rule,
-            exe=exe,
-            launch={"command": exe_path or exe, "args": []} if (exe_path or exe) else {},
-        )
+        plugin = self._find_plugin_by_exe(exe)
+        existed = plugin is not None
+        if plugin is None:
+            plugin = self.registry.create(
+                inferred_id,
+                name=display_name,
+                window_rule=window_rule,
+                exe=exe,
+                launch={"command": exe, "args": []} if exe else {},
+            )
+        return self._scan_and_save(plugin, win, window_rule, existed)
+
+    # ---------- 从 exe / 快捷方式安装 ----------
+
+    def install_from_path(self, path: str, app_id: str = "") -> Dict[str, Any]:
+        """启动软件并生成插件 + 待审说明书（GUI 拖拽添加的入口）"""
+        raw = os.path.abspath(os.path.expanduser((path or "").strip().strip('"')))
+        if not os.path.isfile(raw):
+            return {"success": False, "error": f"文件不存在: {raw}"}
+        target = resolve_launch_target(raw)
+        exe_name = os.path.basename(target) if target.lower().endswith(".exe") else ""
+
+        backend = self.runtime.backend
+        rule = {"exe": exe_name} if exe_name else {}
+        # 已经打开就直接复用窗口，避免重复拉起进程
+        win = backend.find_window(rule, timeout=0.5) if rule else None
+        if win is None:
+            before = self._window_pids(backend)
+            try:
+                os.startfile(raw)
+            except OSError:
+                subprocess.Popen([raw])
+            win = backend.find_window(rule, timeout=15) if rule else None
+            if win is None:
+                win = self._wait_new_window(backend, before)
+
+        info = backend.describe(win, with_exe=True) if win is not None else {}
+        exe = info.get("exe") or exe_name
+        title = (info.get("name") or "").strip()
+        stem = os.path.splitext(exe or os.path.basename(raw))[0]
+        display_name = title.split(" - ")[-1] if " - " in title else (title or stem)
+        window_rule: Dict[str, Any] = {}
+        if exe:
+            window_rule["exe"] = exe
+        if info.get("class_name"):
+            window_rule["class_name"] = info["class_name"]
+
+        if win is None and not exe:
+            return {"success": False,
+                    "error": f"已尝试启动 {os.path.basename(raw)}，但没定位到窗口。\n"
+                             f"请先打开软件，再用 /app add <窗口标题> 添加"}
+
+        plugin = self._find_plugin_by_exe(exe)
+        existed = plugin is not None
+        if plugin is None:
+            plugin = self.registry.create(
+                app_id or slug(stem, "app").lower(),
+                name=display_name,
+                window_rule=window_rule,
+                exe=exe,
+                launch={"command": target, "args": []},
+            )
+        if win is None:
+            return {"success": True, "app_id": plugin.app_id, "existed": existed,
+                    "pending": 0, "result": (
+                        f"{'插件已存在' if existed else '已创建插件'}: {plugin.app_id}\n"
+                        f"没能等到窗口，暂未扫描。打开软件后到「应用控制」页点「扫描界面」"
+                        f"即可生成能力草稿")}
+        return self._scan_and_save(plugin, win, window_rule, existed)
+
+    def _find_plugin_by_exe(self, exe: str) -> Optional[AppPlugin]:
+        exe_name = os.path.basename((exe or "").replace("/", "\\")).lower()
+        if not exe_name:
+            return None
+        for plugin in self.registry.all():
+            current = os.path.basename((plugin.exe or "").replace("/", "\\")).lower()
+            if current and current == exe_name:
+                return plugin
+        return None
+
+    @staticmethod
+    def _window_pids(backend: Any) -> set:
+        try:
+            return {w.get("process_id") for w in backend.list_windows()}
+        except Exception:
+            return set()
+
+    def _wait_new_window(self, backend: Any, before: set, timeout: float = 8.0) -> Any:
+        """启动后按「新出现的窗口」兜底定位（快捷方式拉起子进程时 exe 名对不上）"""
+        if not before:
+            return None
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(1.0)
+            try:
+                windows = backend.list_windows()
+            except Exception:
+                return None
+            for info in windows:
+                pid = info.get("process_id")
+                if not pid or pid in before or not info.get("name"):
+                    continue
+                win = backend.find_window({"process_id": pid}, timeout=0.5)
+                if win is not None:
+                    return win
+        return None
+
+    def _scan_and_save(self, plugin: AppPlugin, win: Any,
+                       window_rule: Dict[str, Any], existed: bool) -> Dict[str, Any]:
         spec = self.probe.build_spec(plugin.app_id, plugin.name, win, window_rule)
         plugin.save_pending(spec)
-
-        return {"success": True, "result": (
-            f"已创建插件: {plugin.app_id} (目录 {plugin.dir})\n"
-            f"扫描到 {len(spec['capabilities'])} 个控件，全部为 draft 状态\n"
-            f"下一步: /app pending {plugin.app_id} 查看，/app optimize {plugin.app_id} 让 AI 补说明，"
-            f"确认后 /app approve {plugin.app_id}")}
+        total = len(spec.get("capabilities") or {})
+        return {"success": True, "app_id": plugin.app_id, "existed": existed,
+                "pending": total, "result": (
+                    f"{'插件已存在' if existed else '已创建插件'}: {plugin.app_id}\n"
+                    f"扫描到 {total} 个控件，已写入待审说明书\n"
+                    f"下一步: 到「待审审批」页勾选核准，能力才可执行")}
 
     def _cmd_probe(self, app_key: str = "", *_) -> Dict[str, Any]:
         plugin = self.registry.get(app_key)
