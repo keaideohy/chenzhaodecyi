@@ -21,15 +21,16 @@ import threading
 import traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
+from typing import Any, Dict
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
-from appctl import BUILTIN_CAPABILITIES, get_hub  # noqa: E402
+from appctl import BUILTIN_CAPABILITIES, aigen, get_hub  # noqa: E402
 from appctl import spec as spec_mod  # noqa: E402
 from core.multi_ai import (MultiAIHub, PROTOCOL_BY_LABEL, PROTOCOL_LABELS,  # noqa: E402
-                           VENDOR_PRESETS, has_key, make_provider,
+                           VENDOR_PRESETS, call_provider, has_key, make_provider,
                            provider_protocol)
 
 try:
@@ -244,6 +245,7 @@ class AppsTab(ttk.Frame):
             self.app_tree.column(col, width=width, anchor="w")
         self.app_tree.pack(fill="both", expand=True)
         self.app_tree.bind("<<TreeviewSelect>>", self._on_plugin_select)
+        self.app_tree.bind("<Button-3>", self._on_app_right_click)
 
         btns = ttk.Frame(left)
         btns.pack(fill="x", pady=(8, 0))
@@ -420,6 +422,55 @@ class AppsTab(ttk.Frame):
     def add_app(self):
         """拖入 exe / 快捷方式，自动创建插件并扫描说明书草稿"""
         AddAppDialog(self, self.app)
+
+    # ---------- 右键：单条能力编辑 / AI 生成 ----------
+
+    def _on_app_right_click(self, event):
+        iid = self.app_tree.identify_row(event.y)
+        if not iid:
+            return
+        self.app_tree.selection_set(iid)
+        self._on_plugin_select()
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="添加 / 修改单条能力…", command=self.edit_capability)
+        menu.add_command(label="用 AI 生成一条能力…", command=self.ai_generate_capability)
+        menu.add_separator()
+        menu.add_command(label="查看说明书", command=self.show_spec)
+        menu.add_command(label="扫描界面（生成待审草稿）", command=self.probe_selected)
+        menu.add_command(label="启动应用", command=self.launch_selected)
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _selected_cap_name(self) -> str:
+        sel = self.cap_tree.selection()
+        if not sel:
+            return ""
+        values = self.cap_tree.item(sel[0], "values")
+        return values[0] if values else ""
+
+    def edit_capability(self):
+        """只编辑当前插件的一条能力，不动整份说明书"""
+        plugin = self._selected_plugin()
+        if plugin is None:
+            messagebox.showinfo("提示", "先在左侧插件列表选择一个插件")
+            return
+        CapabilityDialog(self, self.app, plugin, preselect=self._selected_cap_name())
+
+    def ai_generate_capability(self):
+        """自然语言描述 -> AI 生成一条能力，核对后写入待审"""
+        plugin = self._selected_plugin()
+        if plugin is None:
+            messagebox.showinfo("提示", "先在左侧插件列表选择一个插件")
+            return
+        if (plugin.manifest.get("scope") or "app") != "app":
+            messagebox.showinfo(
+                "提示",
+                f"{plugin.app_id} 是系统级/设备级插件，AI 生成目前只支持窗口类应用；"
+                f"可用「添加 / 修改单条能力」手动编写。")
+            return
+        AIGenerateDialog(self, self.app, plugin)
 
     def run_cap(self):
         plugin = self._selected_plugin()
@@ -680,11 +731,10 @@ class SpecTab(ttk.Frame):
 
         actions = ttk.Frame(self)
         actions.pack(fill="x", pady=(10, 0))
-        ttk.Label(actions, text="保存为待审 = 进入审批流程；直接保存 = 跳过审核并写入正式说明书",
+        ttk.Label(actions, text="保存为待审 = 写入 spec.pending.json，核准后才生效",
                   style="Muted.TLabel").pack(side="left")
-        ttk.Button(actions, text="直接保存", command=self.save_direct).pack(side="right")
         ttk.Button(actions, text="保存为待审", style="Accent.TButton",
-                   command=self.save_pending).pack(side="right", padx=8)
+                   command=self.save_pending).pack(side="right")
 
         self.refresh_plugins()
 
@@ -898,39 +948,6 @@ class SpecTab(ttk.Frame):
             "已提交待审",
             f"能力「{name}」已写入待审版本，当前还不会生效。\n\n"
             "请切到「待审审批」页，勾选这次改动后点「核准」；核准前执行会被拒绝。")
-
-    def save_direct(self):
-        if self.current_plugin is None:
-            messagebox.showinfo("提示", "先选择插件")
-            return
-        try:
-            name, cap = self._build_capability()
-        except ValueError as e:
-            messagebox.showerror("校验失败", str(e))
-            return
-        if not messagebox.askyesno("确认", "直接保存会跳过人工审核，立即生效。继续？"):
-            return
-
-        plugin = self.current_plugin
-        spec = json.loads(json.dumps(plugin.spec))
-        spec.setdefault("capabilities", {})
-        if self.original_name and self.original_name != name:
-            spec["capabilities"].pop(self.original_name, None)
-        spec["capabilities"][name] = cap
-        errors = spec_mod.validate(spec)
-        if errors:
-            messagebox.showerror("说明书校验失败", "\n".join(errors[:8]))
-            return
-        plugin.spec = spec
-        plugin.save_spec()
-        plugin.reload()
-        self.current_plugin = plugin
-        self.original_name = name
-        self.cap_combo.configure(values=list(plugin.capabilities(include_unapproved=True).keys()))
-        self.app.tab_apps.refresh()
-        self.app.tab_pending.refresh()
-        self.app.update_pending_badge()
-        self.app.log(f"{plugin.app_id}: 能力「{name}」已写入正式说明书（v{spec.get('spec_version')}）")
 
 
 class PendingTab(ttk.Frame):
@@ -1443,6 +1460,476 @@ class AITab(ttk.Frame):
         self.app.log(f"并行执行完成: 成功 {ok}/{len(store)}")
 
 
+class StepListEditor(ttk.Frame):
+    """可复用的步骤表格：增删改、上下移、JSON 批量"""
+
+    def __init__(self, master, steps=None, height: int = 8):
+        super().__init__(master)
+        self.steps: list = json.loads(json.dumps(steps or []))
+        cols = ("no", "action", "selector", "extra")
+        self.tree = ttk.Treeview(self, columns=cols, show="headings", height=height)
+        for col, text, width in (("no", "#", 36), ("action", "动作", 110),
+                                 ("selector", "控件选择器", 300), ("extra", "附加", 130)):
+            self.tree.heading(col, text=text)
+            self.tree.column(col, width=width, anchor="w")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda _e: self.edit_step())
+
+        btns = ttk.Frame(self)
+        btns.pack(fill="x", pady=(4, 0))
+        ttk.Button(btns, text="添加", command=self.add_step).pack(side="left")
+        ttk.Button(btns, text="编辑", command=self.edit_step).pack(side="left", padx=4)
+        ttk.Button(btns, text="删除", command=self.del_step).pack(side="left")
+        ttk.Button(btns, text="上移", command=lambda: self.move_step(-1)).pack(
+            side="left", padx=4)
+        ttk.Button(btns, text="下移", command=lambda: self.move_step(1)).pack(side="left")
+        ttk.Button(btns, text="JSON 批量", command=self.edit_json).pack(side="right")
+
+        self._render()
+
+    def get_steps(self) -> list:
+        return json.loads(json.dumps(self.steps))
+
+    def set_steps(self, steps):
+        self.steps = json.loads(json.dumps(steps or []))
+        self._render()
+
+    def _render(self, select: int = -1):
+        self.tree.delete(*self.tree.get_children())
+        for i, step in enumerate(self.steps):
+            selector = step.get("selector") or {}
+            sel_text = ", ".join(
+                f"{k}={v}" for k, v in selector.items()
+                if not isinstance(v, (dict, list)))
+            extra = []
+            if step.get("params"):
+                extra.append("有参数")
+            if step.get("wait_after"):
+                extra.append(f"等待 {step['wait_after']}s")
+            iid = self.tree.insert("", "end", values=(
+                i + 1, step.get("action", ""), sel_text[:70], " · ".join(extra)))
+            if i == select:
+                self.tree.selection_set(iid)
+                self.tree.see(iid)
+
+    def _selected(self) -> int:
+        sel = self.tree.selection()
+        return self.tree.index(sel[0]) if sel else -1
+
+    def add_step(self):
+        def applied(step):
+            self.steps.append(step)
+            self._render(len(self.steps) - 1)
+
+        StepDialog(self, None, applied)
+
+    def edit_step(self):
+        index = self._selected()
+        if index < 0:
+            messagebox.showinfo("提示", "先选中一个步骤", parent=self)
+            return
+
+        def applied(step):
+            self.steps[index] = step
+            self._render(index)
+
+        StepDialog(self, self.steps[index], applied)
+
+    def del_step(self):
+        index = self._selected()
+        if index < 0:
+            return
+        self.steps.pop(index)
+        self._render(min(index, len(self.steps) - 1))
+
+    def move_step(self, offset: int):
+        index = self._selected()
+        target = index + offset
+        if index < 0 or not (0 <= target < len(self.steps)):
+            return
+        self.steps[index], self.steps[target] = self.steps[target], self.steps[index]
+        self._render(target)
+
+    def edit_json(self):
+        def applied(steps):
+            self.set_steps(steps)
+
+        _StepsJsonDialog(self, self.steps, applied)
+
+
+class CapabilityDialog(tk.Toplevel):
+    """单条能力编辑：新增或修改某一条能力，统一写入待审说明书"""
+
+    def __init__(self, master, app: PersonalAIGui, plugin, preselect: str = "",
+                 initial=None, ai_note: str = ""):
+        super().__init__(master)
+        self.app = app
+        self.plugin = plugin
+        self.original_name = ""
+        self._extra: Dict[str, Any] = {}
+
+        self.title(f"单条能力编辑 — {plugin.name}（{plugin.app_id}）")
+        self.geometry("940x780")
+        self.minsize(840, 660)
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+
+        head = ttk.Frame(self, padding=(12, 10, 12, 0))
+        head.pack(fill="x")
+        ttk.Label(head, text=f"插件：{plugin.name}（{plugin.app_id}）",
+                  font=UI_FONT_BOLD).pack(side="left")
+        ttk.Label(head, text="只改这一条能力，其余能力不受影响",
+                  style="Muted.TLabel").pack(side="left", padx=(12, 0))
+
+        picker = ttk.Frame(self, padding=(12, 8, 12, 0))
+        picker.pack(fill="x")
+        ttk.Label(picker, text="编辑已有能力").pack(side="left")
+        self.cap_var = tk.StringVar()
+        self.cap_combo = ttk.Combobox(picker, textvariable=self.cap_var, width=34,
+                                      state="readonly")
+        self.cap_combo.pack(side="left", padx=6)
+        self.cap_combo.bind("<<ComboboxSelected>>",
+                            lambda _e: self.load_capability(self.cap_var.get()))
+        ttk.Button(picker, text="新建能力", command=self.new_capability).pack(side="left")
+        ttk.Label(picker, text="（选择已有能力即可修改；要换能力名请点「新建能力」）",
+                  style="Muted.TLabel").pack(side="left", padx=10)
+
+        if ai_note:
+            ttk.Label(self, text=ai_note, foreground="#1d4ed8", wraplength=880,
+                      justify="left", padding=(12, 8, 12, 0)).pack(fill="x")
+
+        form = ttk.Frame(self, padding=(12, 8, 12, 0))
+        form.pack(fill="x")
+        form.columnconfigure(1, weight=1)
+        form.columnconfigure(3, weight=1)
+
+        self.name_entry = self._row_entry(form, 0, "能力名", 0)
+        self.title_entry = self._row_entry(form, 0, "标题", 2)
+        self.keywords_entry = self._row_entry(form, 1, "关键词", 0)
+        ttk.Label(form, text="当前状态").grid(row=1, column=2, sticky="e", padx=(12, 6))
+        self.status_label = ttk.Label(form, text="—", style="Muted.TLabel")
+        self.status_label.grid(row=1, column=3, sticky="w")
+
+        ttk.Label(form, text="用途说明").grid(row=2, column=0, sticky="ne", pady=4)
+        self.desc_box = tk.Text(form, height=3, font=UI_FONT, wrap="word")
+        self.desc_box.grid(row=2, column=1, columnspan=3, sticky="ew", pady=4)
+        ttk.Label(form, text="关键词用逗号分隔；用途说明会用于语义匹配",
+                  style="Muted.TLabel").grid(row=3, column=1, columnspan=3, sticky="w")
+
+        lower = ttk.Frame(self, padding=(12, 8, 12, 0))
+        lower.pack(fill="both", expand=True)
+        lower.columnconfigure(0, weight=1)
+        lower.columnconfigure(1, weight=2)
+        lower.rowconfigure(1, weight=1)
+
+        ttk.Label(lower, text="参数定义（JSON：参数名 -> {required, description}）").grid(
+            row=0, column=0, sticky="w")
+        self.params_box = tk.Text(lower, height=8, font=MONO_FONT, wrap="none")
+        self.params_box.grid(row=1, column=0, sticky="nsew", padx=(0, 10))
+
+        ttk.Label(lower, text="步骤（按顺序执行，双击编辑）").grid(row=0, column=1, sticky="w")
+        self.steps_editor = StepListEditor(lower)
+        self.steps_editor.grid(row=1, column=1, sticky="nsew")
+
+        actions = ttk.Frame(self, padding=(12, 8, 12, 12))
+        actions.pack(fill="x")
+        ttk.Label(actions, text="保存为待审 = 写入 spec.pending.json，核准后才生效",
+                  style="Muted.TLabel").pack(side="left")
+        ttk.Button(actions, text="关闭", command=self.destroy).pack(side="right")
+        ttk.Button(actions, text="保存为待审", style="Accent.TButton",
+                   command=self.save_pending).pack(side="right")
+
+        self.refresh_cap_list()
+        if initial:
+            name, cap = initial
+            self._fill(name, cap, "draft（AI 生成，待核对）")
+        elif preselect:
+            self.load_capability(preselect)
+        else:
+            self.clear_form()
+
+    @staticmethod
+    def _row_entry(parent, row: int, label: str, col: int) -> ttk.Entry:
+        ttk.Label(parent, text=label).grid(row=row, column=col, sticky="e",
+                                           padx=(0, 6), pady=4)
+        entry = ttk.Entry(parent)
+        entry.grid(row=row, column=col + 1, sticky="ew", pady=4,
+                   padx=(0, 12 if col == 0 else 0))
+        return entry
+
+    # ---------- 数据 ----------
+
+    def _cap_sources(self) -> Dict[str, tuple]:
+        caps: Dict[str, tuple] = {}
+        for name, cap in (self.plugin.capabilities(include_unapproved=True) or {}).items():
+            caps[name] = ("正式", cap)
+        pending = self.plugin.load_pending() or {}
+        for name, cap in (pending.get("capabilities") or {}).items():
+            caps[name] = ("待审", cap)
+        return caps
+
+    def refresh_cap_list(self):
+        self.cap_combo.configure(values=sorted(self._cap_sources().keys()))
+
+    def clear_form(self):
+        self.original_name = ""
+        self._extra = {}
+        self.name_entry.configure(state="normal")
+        for entry in (self.name_entry, self.title_entry, self.keywords_entry):
+            entry.delete(0, "end")
+        self.status_label.configure(text="—")
+        for box in (self.desc_box, self.params_box):
+            box.delete("1.0", "end")
+        self.params_box.insert("1.0", "{}")
+        self.steps_editor.set_steps([])
+        self.cap_var.set("")
+
+    def new_capability(self):
+        self.clear_form()
+        self.name_entry.focus_set()
+
+    def load_capability(self, name: str):
+        name = (name or "").strip()
+        source = self._cap_sources().get(name)
+        if not name:
+            return
+        if not source:
+            self.clear_form()
+            self.name_entry.insert(0, name)
+            return
+        origin, cap = source
+        status = f"{cap.get('status') or 'draft'}（{origin}）"
+        self._fill(name, cap, status)
+
+    def _fill(self, name: str, cap: Dict[str, Any], status_text: str):
+        self.clear_form()
+        self.original_name = name
+        self._extra = {k: v for k, v in cap.items()
+                       if k not in ("title", "description", "keywords",
+                                     "status", "params", "steps")}
+        self.name_entry.insert(0, name)
+        self.title_entry.insert(0, cap.get("title", ""))
+        self.keywords_entry.insert(0, ", ".join(cap.get("keywords") or []))
+        self.status_label.configure(text=status_text)
+        self.desc_box.insert("1.0", cap.get("description", ""))
+        self.params_box.delete("1.0", "end")
+        self.params_box.insert("1.0", pretty(cap.get("params") or {}))
+        self.steps_editor.set_steps(cap.get("steps") or [])
+        self.cap_var.set(name)
+        # 待审合并只增不删，已有能力改名会留下旧键，这里锁定名称
+        self.name_entry.configure(
+            state="readonly" if name in self._cap_sources() else "normal")
+
+    # ---------- 保存 ----------
+
+    def _build_capability(self):
+        name = self.name_entry.get().strip()
+        if not name:
+            raise ValueError("能力名不能为空")
+        if any(ch in name for ch in ' /\\:*?"<>|'):
+            raise ValueError('能力名不能包含空格或 / \\ : * ? " < > |')
+        params = json_or_empty(self.params_box.get("1.0", "end"), "参数定义")
+        if not isinstance(params, dict):
+            raise ValueError("参数定义必须是 JSON 对象")
+        steps = self.steps_editor.get_steps()
+        if not steps:
+            raise ValueError("至少需要一个步骤，点「添加」")
+        for i, step in enumerate(steps):
+            if not isinstance(step, dict) or not step.get("action"):
+                raise ValueError(f"第 {i + 1} 步缺少 action")
+        keywords = [k.strip() for k in
+                    self.keywords_entry.get().replace("，", ",").split(",") if k.strip()]
+        cap = dict(self._extra)
+        cap.update({
+            "title": self.title_entry.get().strip() or name,
+            "description": self.desc_box.get("1.0", "end").strip(),
+            "keywords": keywords,
+            "params": params,
+            "steps": steps,
+        })
+        return name, cap
+
+    def _refresh_app(self):
+        app_id = self.plugin.app_id
+        self.app.hub.registry.reload()
+        self.plugin = self.app.hub.registry.get(app_id) or self.plugin
+        self.app.tab_apps.refresh()
+        tree = self.app.tab_apps.app_tree
+        for iid, pid in self.app.tab_apps.plugin_ids.items():
+            if pid == app_id:
+                tree.selection_set(iid)
+                tree.see(iid)
+                self.app.tab_apps._on_plugin_select()
+                break
+        self.app.tab_spec.refresh_plugins()
+        self.app.tab_pending.refresh()
+        self.app.update_pending_badge()
+        self.plugin = self.app.hub.registry.get(app_id) or self.plugin
+
+    def save_pending(self):
+        try:
+            name, cap = self._build_capability()
+        except ValueError as e:
+            messagebox.showerror("校验失败", str(e), parent=self)
+            return
+
+        cap["status"] = "draft"
+        plugin = self.plugin
+        pending = plugin.load_pending() or json.loads(json.dumps(plugin.spec))
+        pending.setdefault("capabilities", {})
+        if self.original_name and self.original_name != name:
+            pending["capabilities"].pop(self.original_name, None)
+        pending["capabilities"][name] = cap
+        pending["app_id"] = plugin.app_id
+        pending["app_name"] = plugin.name
+        pending["updated_by"] = "human"
+
+        errors = spec_mod.validate(pending)
+        if errors:
+            messagebox.showerror("说明书校验失败", "\n".join(errors[:8]), parent=self)
+            return
+        plugin.save_pending(pending)
+        self.original_name = name
+        self._extra = {}
+        self.cap_var.set(name)
+        self.status_label.configure(text="draft（已提交待审）")
+        self.name_entry.configure(state="readonly")
+        self.refresh_cap_list()
+        self._refresh_app()
+        self.app.log(f"{plugin.app_id}: 能力「{name}」已写入待审说明书，"
+                     f"待「待审审批」页核准")
+        messagebox.showinfo(
+            "已提交待审",
+            f"能力「{name}」已写入待审版本，当前还不会生效。\n\n"
+            "请切到「待审审批」页勾选这次改动后点「核准」。",
+            parent=self)
+
+
+class AIGenerateDialog(tk.Toplevel):
+    """用自然语言描述，让 AI 生成一条能力并进入待审流程"""
+
+    def __init__(self, master, app: PersonalAIGui, plugin):
+        super().__init__(master)
+        self.app = app
+        self.plugin = plugin
+        self.busy = False
+
+        self.title(f"AI 生成能力 — {plugin.name}（{plugin.app_id}）")
+        self.geometry("760x600")
+        self.minsize(680, 520)
+        self.transient(master.winfo_toplevel())
+        self.grab_set()
+
+        frame = ttk.Frame(self, padding=12)
+        frame.pack(fill="both", expand=True)
+
+        ttk.Label(frame, text="用一句自然语言描述要补进说明书的能力",
+                  font=UI_FONT_BOLD).pack(anchor="w")
+        ttk.Label(frame, text="例如：「点一下菜单里的保存」「把窗口最大化」"
+                             "「在编辑区输入一段文字」",
+                  style="Muted.TLabel").pack(anchor="w", pady=(2, 8))
+
+        row = ttk.Frame(frame)
+        row.pack(fill="x")
+        ttk.Label(row, text="AI 服务商").pack(side="left")
+        self.provider_var = tk.StringVar()
+        self.provider_combo = ttk.Combobox(row, textvariable=self.provider_var,
+                                           state="readonly", width=28)
+        self.provider_combo.pack(side="left", padx=6)
+        ttk.Button(row, text="刷新", command=self._reload_providers).pack(side="left")
+        ttk.Label(row, text="（在「AI 协作」页配置 Key）",
+                  style="Muted.TLabel").pack(side="left", padx=8)
+
+        ttk.Label(frame, text="自然语言描述").pack(anchor="w", pady=(10, 2))
+        self.instruction_box = tk.Text(frame, height=4, font=UI_FONT, wrap="word")
+        self.instruction_box.pack(fill="x")
+
+        self.note_var = tk.StringVar()
+        ttk.Label(frame, textvariable=self.note_var, style="Muted.TLabel",
+                  wraplength=710, justify="left").pack(anchor="w", pady=(6, 0))
+
+        self.status = tk.Text(frame, height=12, font=MONO_FONT, wrap="word")
+        self.status.pack(fill="both", expand=True, pady=(8, 0))
+        self.status.configure(state="disabled")
+
+        btns = ttk.Frame(frame)
+        btns.pack(fill="x", pady=(10, 0))
+        self.gen_btn = ttk.Button(btns, text="生成并预览", style="Accent.TButton",
+                                  command=self.start)
+        self.gen_btn.pack(side="left")
+        ttk.Button(btns, text="关闭", command=self.destroy).pack(side="right")
+
+        self._reload_providers()
+        if not self.provider_combo["values"]:
+            self._set_status("还没有配置 API Key 的服务商。\n"
+                             "请先到「AI 协作」页填写 Key 并保存配置，再回来生成。")
+
+    def _reload_providers(self):
+        names = [p.get("name", "") for p in self.app.ai_hub.providers()
+                 if p.get("enabled", True) and has_key(p)]
+        self.provider_combo.configure(values=names)
+        if names and self.provider_var.get() not in names:
+            self.provider_var.set(names[0])
+        if hasattr(self, "gen_btn"):
+            self.gen_btn.configure(state="normal" if names and not self.busy else "disabled")
+        self.note_var.set("生成会读取当前窗口的可交互控件作为依据；窗口未打开时"
+                          "只能依据已有能力推断，建议先启动软件。")
+
+    def _set_status(self, text: str):
+        self.status.configure(state="normal")
+        self.status.delete("1.0", "end")
+        self.status.insert("1.0", text)
+        self.status.configure(state="disabled")
+
+    def start(self):
+        if self.busy:
+            return
+        provider = self.app.ai_hub.get(self.provider_var.get())
+        if not provider or not has_key(provider):
+            messagebox.showerror("缺少密钥", "所选服务商没有配置 API Key", parent=self)
+            return
+        instruction = self.instruction_box.get("1.0", "end").strip()
+        if not instruction:
+            messagebox.showinfo("提示", "先写一句自然语言描述，例如「点一下菜单里的保存」",
+                                parent=self)
+            return
+
+        self.busy = True
+        self.gen_btn.configure(state="disabled")
+        self._set_status("正在扫描当前窗口控件并请求 AI 生成，请稍候…")
+        self.app.log(f"AI 生成能力: {self.plugin.app_id} / {instruction[:40]}")
+
+        def work():
+            return aigen.generate(
+                self.plugin, instruction,
+                caller=lambda prompt: call_provider(provider, prompt, timeout=150),
+                runtime=self.app.hub.runtime)
+
+        self.app.submit(work, lambda result: self._done(result, instruction),
+                        self._failed)
+
+    def _done(self, result, instruction: str):
+        self.busy = False
+        self.gen_btn.configure(state="normal")
+        name = result["name"]
+        cap = result["capability"]
+        context = result.get("context") or {}
+        scan_note = context.get("scan_note") or ""
+        self.app.log(f"AI 已生成能力「{name}」：{scan_note}")
+        self.destroy()
+        CapabilityDialog(
+            self.master, self.app, self.plugin,
+            initial=(name, cap),
+            ai_note=f"AI 根据「{instruction}」生成（{scan_note}）。"
+                    f"请核对控件选择器和步骤后再保存为待审。")
+
+    def _failed(self, err):
+        self.busy = False
+        self.gen_btn.configure(state="normal")
+        self._set_status(f"生成失败：\n{err}")
+        self.app.log(f"AI 生成能力失败: {err}")
+
+
 class StepDialog(tk.Toplevel):
     """单个步骤编辑：动作 + 控件选择器 + 参数 + 等待"""
 
@@ -1599,6 +2086,12 @@ class HelpTab(ttk.Frame):
 
   说明书编辑页的步骤是表格：可添加/删除/上移下移，双击某步编辑动作和控件选择器，
   「JSON 批量」用于整段粘贴或核对。执行时按表格顺序逐步跑，遇到失败即停。
+
+  也可以在「应用控制」页右键插件列表，只补一条能力：
+    · 添加 / 修改单条能力…  只编辑这一条，其余能力不受影响
+    · 用 AI 生成一条能力…   用一句自然语言（如「点一下菜单里的保存」
+      「把窗口最大化」），AI 结合当前窗口扫描到的控件生成，核对后保存
+  这两项默认写入待审版本，仍需到「待审审批」页勾选核准后才可执行。
 
 三、状态的硬规则
 
